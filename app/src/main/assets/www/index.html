@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Vir Nyalip 3D — Ultra HD Highway Racing</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="game-root">
+    <canvas id="gl-canvas"></canvas>
+
+    <!-- Dynamic Atmospheric & Speed Effects -->
+    <div id="speedlines" aria-hidden="true"></div>
+    <div id="rain-lens" aria-hidden="true"></div>
+    <div id="lightning-overlay" aria-hidden="true"></div>
+
+    <!-- Loading Splash -->
+    <div id="loading-screen">
+      <div class="loader-card">
+        <div class="brand-badge">ULTRA HD 3D</div>
+        <h1>VIR NYALIP 3D</h1>
+        <p id="loading-text">Memuat Tekstur PBR 1024px &amp; Engine Three.js...</p>
+        <div class="loader-bar"><div id="loader-fill"></div></div>
+      </div>
+    </div>
+
+    <!-- Top Racing Telemetry HUD -->
+    <header id="hud-top">
+      <div class="hud-panel speed-panel">
+        <div class="speed-row">
+          <span id="hud-speed">94</span>
+          <span class="unit">KM/J</span>
+          <span id="hud-gear" class="gear-pill">G3</span>
+        </div>
+        <div class="nitro-wrap">
+          <span class="nitro-label">NITRO</span>
+          <div class="nitro-track"><div id="hud-nitro-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="hud-center-stack">
+        <div class="env-pill">
+          <span id="hud-time-badge">SIANG</span>
+          <span class="dot">•</span>
+          <span id="hud-weather-badge">CERAH</span>
+        </div>
+        <div id="combo-toast" class="hidden">
+          <span class="combo-title">NYALIP TIPIS!</span>
+          <span id="combo-value">x2 +280</span>
+        </div>
+      </div>
+
+      <div class="hud-right-group">
+        <div class="hud-panel score-panel">
+          <div class="score-label">SKOR</div>
+          <div id="hud-score">0</div>
+          <div class="best-row">REKOR: <span id="hud-best">0</span></div>
+        </div>
+        <div class="tool-buttons">
+          <button id="btn-cam" class="mini-btn" type="button" aria-label="Ganti Kamera">CAM</button>
+          <button id="btn-mute" class="mini-btn" type="button" aria-label="Suara">SFX</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Ergonomic Elevated Landscape Touch Controls -->
+    <div id="controls-layer">
+      <div class="ctrl-left">
+        <button id="btn-left" class="touch-btn steer-btn" type="button" aria-label="Belok Kiri">
+          <svg viewBox="0 0 24 24" width="38" height="38"><path fill="currentColor" d="M15.5 5l-7 7 7 7 1.8-1.8L12.1 12l5.2-5.2z"/></svg>
+        </button>
+        <button id="btn-right" class="touch-btn steer-btn" type="button" aria-label="Belok Kanan">
+          <svg viewBox="0 0 24 24" width="38" height="38"><path fill="currentColor" d="M8.5 5l7 7-7 7-1.8-1.8L11.9 12 6.7 6.8z"/></svg>
+        </button>
+      </div>
+
+      <div class="ctrl-right">
+        <div class="pedal-col">
+          <button id="btn-horn" class="touch-btn horn-btn" type="button" aria-label="Klakson">
+            <span>KLAKSON</span>
+          </button>
+          <button id="btn-brake" class="touch-btn brake-btn" type="button" aria-label="Rem">
+            <span>REM</span>
+          </button>
+        </div>
+        <button id="btn-gas" class="touch-btn gas-btn" type="button" aria-label="Gas Nitro">
+          <span class="gas-main">GAS</span>
+          <span class="gas-sub">NITRO</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Game Over Overlay -->
+    <div id="gameover-overlay" class="hidden">
+      <div class="gameover-card">
+        <div class="go-tag">TABRAKAN!</div>
+        <h2>BALAPAN SELESAI</h2>
+        <div class="go-stats">
+          <div class="go-stat">
+            <span>SKOR AKHIR</span>
+            <strong id="go-score">0</strong>
+          </div>
+          <div class="go-stat">
+            <span>REKOR TERBAIK</span>
+            <strong id="go-best">0</strong>
+          </div>
+          <div class="go-stat">
+            <span>NYALIP TIPIS</span>
+            <strong id="go-overtakes">0</strong>
+          </div>
+        </div>
+        <button id="btn-restart" class="restart-btn" type="button">MAIN LAGI</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Smart Offline-First Three.js Loader (Offline APK + Browser/CDN Fallback) -->
+  <script>
+    (function bootVirNyalip() {
+      function setProgress(pct, msg) {
+        var fill = document.getElementById('loader-fill');
+        var txt = document.getElementById('loading-text');
+        if (fill) fill.style.width = pct + '%';
+        if (txt && msg) txt.textContent = msg;
+      }
+      function loadScript(src, onOk, onErr) {
+        var s = document.createElement('script');
+        s.src = src;
+        s.async = false;
+        s.onload = onOk;
+        s.onerror = onErr;
+        document.body.appendChild(s);
+      }
+      function loadModules() {
+        setProgress(45, 'Membangun Tekstur Ultra HD 1024px & Papan Iklan...');
+        loadScript('js/textures.js', function () {
+          setProgress(70, 'Menyiapkan Mesin Audio Real-Time...');
+          loadScript('js/audio.js', function () {
+            setProgress(90, 'Menginisialisasi Dunia 3D Jalan Layang...');
+            loadScript('js/game.js', function () {
+              setProgress(100, 'Siap Meluncur!');
+            }, function () {
+              setProgress(100, 'Gagal memuat js/game.js');
+            });
+          });
+        });
+      }
+      setProgress(20, 'Memuat Engine 3D Three.js...');
+      loadScript('libs/three.min.js', loadModules, function () {
+        loadScript('https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js', loadModules, function () {
+          loadScript('https://unpkg.com/three@0.149.0/build/three.min.js', loadModules, function () {
+            setProgress(100, 'Gagal memuat Three.js. Aktifkan internet atau build via GitHub Actions.');
+          });
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
