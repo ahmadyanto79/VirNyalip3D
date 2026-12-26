@@ -1,4 +1,4 @@
-name: Build Vir Nyalip 3D APK (Pure C++)
+name: Build Vir Nyalip 3D Ultra APK (Pure C++)
 
 on:
   push:
@@ -39,5 +39,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: VirNyalip3D-APK
+          name: VirNyalip3D-Ultra-APK
           path: app/build/outputs/apk/debug/app-debug.apk

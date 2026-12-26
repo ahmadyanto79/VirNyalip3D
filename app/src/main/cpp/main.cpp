@@ -17,6 +17,13 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
+#ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#endif
+#ifndef GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#endif
+
 static constexpr float PI = 3.14159265359f;
 static constexpr float TWO_PI = 6.28318530718f;
 
@@ -130,7 +137,211 @@ static inline float hashFloat(uint32_t x) {
     return (hash32(x) & 0xFFFFu) / 65535.0f;
 }
 
-// ===================== SHADERS (OpenGL ES 3.0) =====================
+// ===================== ULTRA-HD PROCEDURAL 2D VECTOR CANVAS =====================
+// Draws razor-sharp anti-aliased graphics & vector typography into RGBA textures.
+// Coordinates: (0,0) is TOP-LEFT of artwork; stored flipped vertically for GL UV(0,1)=Top.
+struct Canvas2D {
+    int w, h;
+    std::vector<uint8_t> data;
+
+    Canvas2D(int width, int height) : w(width), h(height), data((size_t)width * height * 4, 255) {}
+
+    inline void blendPixel(int x, int y, float r, float g, float b, float a, int glowAlpha = -1) {
+        if (x < 0 || x >= w || y < 0 || y >= h || a <= 0.001f) return;
+        int glY = h - 1 - y;
+        size_t idx = ((size_t)glY * w + x) * 4;
+        float ca = std::clamp(a, 0.0f, 1.0f);
+        float inv = 1.0f - ca;
+        data[idx + 0] = (uint8_t)std::clamp(data[idx + 0] * inv + r * ca, 0.0f, 255.0f);
+        data[idx + 1] = (uint8_t)std::clamp(data[idx + 1] * inv + g * ca, 0.0f, 255.0f);
+        data[idx + 2] = (uint8_t)std::clamp(data[idx + 2] * inv + b * ca, 0.0f, 255.0f);
+        if (glowAlpha >= 0) {
+            data[idx + 3] = (uint8_t)std::clamp(data[idx + 3] * inv + glowAlpha * ca, 0.0f, 255.0f);
+        }
+    }
+
+    void fillGradient(float r0, float g0, float b0, float r1, float g1, float b1,
+                      bool diagonal = false, uint8_t alphaVal = 255) {
+        for (int y = 0; y < h; ++y) {
+            float ty = y / (float)(h - 1);
+            int glY = h - 1 - y;
+            for (int x = 0; x < w; ++x) {
+                float tx = x / (float)(w - 1);
+                float t = diagonal ? (tx * 0.55f + ty * 0.45f) : ty;
+                size_t idx = ((size_t)glY * w + x) * 4;
+                data[idx + 0] = (uint8_t)std::clamp(r0 + (r1 - r0) * t, 0.0f, 255.0f);
+                data[idx + 1] = (uint8_t)std::clamp(g0 + (g1 - g0) * t, 0.0f, 255.0f);
+                data[idx + 2] = (uint8_t)std::clamp(b0 + (b1 - b0) * t, 0.0f, 255.0f);
+                data[idx + 3] = alphaVal;
+            }
+        }
+    }
+
+    void fillRect(float x0, float y0, float rw, float rh, float r, float g, float b, float a = 1.0f, int glow = -1) {
+        int ix0 = std::max(0, (int)std::floor(x0));
+        int iy0 = std::max(0, (int)std::floor(y0));
+        int ix1 = std::min(w - 1, (int)std::ceil(x0 + rw));
+        int iy1 = std::min(h - 1, (int)std::ceil(y0 + rh));
+        for (int y = iy0; y <= iy1; ++y) {
+            for (int x = ix0; x <= ix1; ++x) {
+                blendPixel(x, y, r, g, b, a, glow);
+            }
+        }
+    }
+
+    void fillRoundedRect(float x0, float y0, float rw, float rh, float radius,
+                         float r, float g, float b, float a = 1.0f, int glow = -1) {
+        float cx = x0 + rw * 0.5f;
+        float cy = y0 + rh * 0.5f;
+        float hx = rw * 0.5f - radius;
+        float hy = rh * 0.5f - radius;
+        int ix0 = std::max(0, (int)std::floor(x0 - 2.0f));
+        int iy0 = std::max(0, (int)std::floor(y0 - 2.0f));
+        int ix1 = std::min(w - 1, (int)std::ceil(x0 + rw + 2.0f));
+        int iy1 = std::min(h - 1, (int)std::ceil(y0 + rh + 2.0f));
+        for (int y = iy0; y <= iy1; ++y) {
+            for (int x = ix0; x <= ix1; ++x) {
+                float dx = std::max(0.0f, std::fabs(x - cx) - hx);
+                float dy = std::max(0.0f, std::fabs(y - cy) - hy);
+                float d = std::sqrt(dx * dx + dy * dy) - radius;
+                float cov = std::clamp(0.5f - d, 0.0f, 1.0f);
+                if (cov > 0.001f) blendPixel(x, y, r, g, b, a * cov, glow);
+            }
+        }
+    }
+
+    void fillCircle(float cx, float cy, float rad, float r, float g, float b, float a = 1.0f, bool softGlow = false) {
+        float reach = softGlow ? rad * 1.05f : (rad + 2.0f);
+        int ix0 = std::max(0, (int)std::floor(cx - reach));
+        int iy0 = std::max(0, (int)std::floor(cy - reach));
+        int ix1 = std::min(w - 1, (int)std::ceil(cx + reach));
+        int iy1 = std::min(h - 1, (int)std::ceil(cy + reach));
+        for (int y = iy0; y <= iy1; ++y) {
+            for (int x = ix0; x <= ix1; ++x) {
+                float dx = x - cx, dy = y - cy;
+                float d = std::sqrt(dx * dx + dy * dy);
+                float cov = softGlow
+                    ? std::pow(std::clamp(1.0f - d / rad, 0.0f, 1.0f), 2.0f)
+                    : std::clamp(rad - d + 0.5f, 0.0f, 1.0f);
+                if (cov > 0.001f) blendPixel(x, y, r, g, b, a * cov);
+            }
+        }
+    }
+
+    void strokeRing(float cx, float cy, float rad, float thickness, float r, float g, float b, float a = 1.0f) {
+        float halfT = thickness * 0.5f;
+        float reach = rad + halfT + 2.0f;
+        int ix0 = std::max(0, (int)std::floor(cx - reach));
+        int iy0 = std::max(0, (int)std::floor(cy - reach));
+        int ix1 = std::min(w - 1, (int)std::ceil(cx + reach));
+        int iy1 = std::min(h - 1, (int)std::ceil(cy + reach));
+        for (int y = iy0; y <= iy1; ++y) {
+            for (int x = ix0; x <= ix1; ++x) {
+                float d = std::fabs(std::sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) - rad);
+                float cov = std::clamp(halfT - d + 0.5f, 0.0f, 1.0f);
+                if (cov > 0.001f) blendPixel(x, y, r, g, b, a * cov);
+            }
+        }
+    }
+
+    void drawCapsule(float x0, float y0, float x1, float y1, float rad,
+                     float r, float g, float b, float a = 1.0f) {
+        float minX = std::min(x0, x1) - rad - 2.0f;
+        float maxX = std::max(x0, x1) + rad + 2.0f;
+        float minY = std::min(y0, y1) - rad - 2.0f;
+        float maxY = std::max(y0, y1) + rad + 2.0f;
+        int ix0 = std::max(0, (int)std::floor(minX));
+        int iy0 = std::max(0, (int)std::floor(minY));
+        int ix1 = std::min(w - 1, (int)std::ceil(maxX));
+        int iy1 = std::min(h - 1, (int)std::ceil(maxY));
+        float vx = x1 - x0, vy = y1 - y0;
+        float len2 = vx * vx + vy * vy;
+        for (int y = iy0; y <= iy1; ++y) {
+            for (int x = ix0; x <= ix1; ++x) {
+                float wx = x - x0, wy = y - y0;
+                float t = (len2 > 1e-5f) ? std::clamp((wx * vx + wy * vy) / len2, 0.0f, 1.0f) : 0.0f;
+                float px = x0 + vx * t, py = y0 + vy * t;
+                float d = std::sqrt((x - px) * (x - px) + (y - py) * (y - py));
+                float cov = std::clamp(rad - d + 0.6f, 0.0f, 1.0f);
+                if (cov > 0.001f) blendPixel(x, y, r, g, b, a * cov);
+            }
+        }
+    }
+
+    // Crisp anti-aliased vector stroke font (A-Z, 0-9, %, -, +)
+    void drawChar(char ch, float x, float y, float cw, float chH, float strokeRad,
+                  float r, float g, float b, float a = 1.0f) {
+        auto seg = [&](float ax, float ay, float bx, float by) {
+            drawCapsule(x + ax * cw, y + ay * chH, x + bx * cw, y + by * chH, strokeRad, r, g, b, a);
+        };
+        switch (ch) {
+            case 'A': seg(0,1, 0.5f,0); seg(0.5f,0, 1,1); seg(0.18f,0.66f, 0.82f,0.66f); break;
+            case 'B': seg(0,0, 0,1); seg(0,0, 0.72f,0); seg(0.72f,0, 0.95f,0.22f); seg(0.95f,0.22f, 0.72f,0.48f);
+                      seg(0,0.48f, 0.78f,0.48f); seg(0.78f,0.48f, 1,0.74f); seg(1,0.74f, 0.75f,1); seg(0,1, 0.75f,1); break;
+            case 'C': seg(1,0.16f, 0.72f,0); seg(0.72f,0, 0.25f,0); seg(0.25f,0, 0,0.22f); seg(0,0.22f, 0,0.78f);
+                      seg(0,0.78f, 0.25f,1); seg(0.25f,1, 0.72f,1); seg(0.72f,1, 1,0.84f); break;
+            case 'D': seg(0,0, 0,1); seg(0,0, 0.65f,0); seg(0.65f,0, 1,0.28f); seg(1,0.28f, 1,0.72f);
+                      seg(1,0.72f, 0.65f,1); seg(0,1, 0.65f,1); break;
+            case 'E': seg(0,0, 0,1); seg(0,0, 1,0); seg(0,0.48f, 0.80f,0.48f); seg(0,1, 1,1); break;
+            case 'F': seg(0,0, 0,1); seg(0,0, 1,0); seg(0,0.48f, 0.80f,0.48f); break;
+            case 'G': seg(1,0.16f, 0.72f,0); seg(0.72f,0, 0.25f,0); seg(0.25f,0, 0,0.22f); seg(0,0.22f, 0,0.78f);
+                      seg(0,0.78f, 0.25f,1); seg(0.25f,1, 0.85f,1); seg(0.85f,1, 1,0.78f); seg(1,0.78f, 1,0.52f); seg(0.55f,0.52f, 1,0.52f); break;
+            case 'H': seg(0,0, 0,1); seg(1,0, 1,1); seg(0,0.5f, 1,0.5f); break;
+            case 'I': seg(0.5f,0, 0.5f,1); seg(0.18f,0, 0.82f,0); seg(0.18f,1, 0.82f,1); break;
+            case 'J': seg(0.85f,0, 0.85f,0.78f); seg(0.85f,0.78f, 0.60f,1); seg(0.60f,1, 0.22f,1); seg(0.22f,1, 0,0.78f); break;
+            case 'K': seg(0,0, 0,1); seg(1,0, 0,0.54f); seg(0.32f,0.42f, 1,1); break;
+            case 'L': seg(0,0, 0,1); seg(0,1, 1,1); break;
+            case 'M': seg(0,1, 0,0); seg(0,0, 0.5f,0.62f); seg(0.5f,0.62f, 1,0); seg(1,0, 1,1); break;
+            case 'N': seg(0,1, 0,0); seg(0,0, 1,1); seg(1,1, 1,0); break;
+            case 'O': seg(0.24f,0, 0.76f,0); seg(0.76f,0, 1,0.22f); seg(1,0.22f, 1,0.78f); seg(1,0.78f, 0.76f,1);
+                      seg(0.76f,1, 0.24f,1); seg(0.24f,1, 0,0.78f); seg(0,0.78f, 0,0.22f); seg(0,0.22f, 0.24f,0); break;
+            case 'P': seg(0,0, 0,1); seg(0,0, 0.75f,0); seg(0.75f,0, 1,0.22f); seg(1,0.22f, 1,0.34f); seg(1,0.34f, 0.75f,0.54f); seg(0,0.54f, 0.75f,0.54f); break;
+            case 'R': seg(0,0, 0,1); seg(0,0, 0.75f,0); seg(0.75f,0, 1,0.22f); seg(1,0.22f, 0.75f,0.52f);
+                      seg(0,0.52f, 0.75f,0.52f); seg(0.55f,0.52f, 1,1); break;
+            case 'S': seg(0.95f,0.14f, 0.75f,0); seg(0.75f,0, 0.22f,0); seg(0.22f,0, 0,0.20f); seg(0,0.20f, 0.20f,0.46f);
+                      seg(0.20f,0.46f, 0.80f,0.54f); seg(0.80f,0.54f, 1,0.78f); seg(1,0.78f, 0.78f,1); seg(0.78f,1, 0.22f,1); seg(0.22f,1, 0,0.86f); break;
+            case 'T': seg(0,0, 1,0); seg(0.5f,0, 0.5f,1); break;
+            case 'U': seg(0,0, 0,0.78f); seg(0,0.78f, 0.25f,1); seg(0.25f,1, 0.75f,1); seg(0.75f,1, 1,0.78f); seg(1,0.78f, 1,0); break;
+            case 'V': seg(0,0, 0.5f,1); seg(0.5f,1, 1,0); break;
+            case 'W': seg(0,0, 0.22f,1); seg(0.22f,1, 0.5f,0.42f); seg(0.5f,0.42f, 0.78f,1); seg(0.78f,1, 1,0); break;
+            case 'X': seg(0,0, 1,1); seg(1,0, 0,1); break;
+            case 'Y': seg(0,0, 0.5f,0.5f); seg(1,0, 0.5f,0.5f); seg(0.5f,0.5f, 0.5f,1); break;
+            case 'Z': seg(0,0, 1,0); seg(1,0, 0,1); seg(0,1, 1,1); break;
+            case '0': seg(0.24f,0, 0.76f,0); seg(0.76f,0, 1,0.22f); seg(1,0.22f, 1,0.78f); seg(1,0.78f, 0.76f,1);
+                      seg(0.76f,1, 0.24f,1); seg(0.24f,1, 0,0.78f); seg(0,0.78f, 0,0.22f); seg(0,0.22f, 0.24f,0); seg(0.2f,0.8f, 0.8f,0.2f); break;
+            case '1': seg(0.55f,0, 0.55f,1); seg(0.25f,0.22f, 0.55f,0); seg(0.22f,1, 0.88f,1); break;
+            case '2': seg(0.05f,0.20f, 0.28f,0); seg(0.28f,0, 0.78f,0); seg(0.78f,0, 1,0.22f); seg(1,0.22f, 0,1); seg(0,1, 1,1); break;
+            case '3': seg(0.05f,0, 0.82f,0); seg(0.82f,0, 1,0.22f); seg(1,0.22f, 0.72f,0.48f); seg(0.32f,0.48f, 0.78f,0.48f);
+                      seg(0.78f,0.48f, 1,0.76f); seg(1,0.76f, 0.78f,1); seg(0.05f,1, 0.78f,1); break;
+            case '5': seg(1,0, 0,0); seg(0,0, 0,0.45f); seg(0,0.45f, 0.78f,0.45f); seg(0.78f,0.45f, 1,0.70f);
+                      seg(1,0.70f, 0.78f,1); seg(0.78f,1, 0.15f,1); seg(0.15f,1, 0,0.85f); break;
+            case '6': seg(0.82f,0, 0.24f,0); seg(0.24f,0, 0,0.25f); seg(0,0.25f, 0,0.78f); seg(0,0.78f, 0.24f,1);
+                      seg(0.24f,1, 0.78f,1); seg(0.78f,1, 1,0.76f); seg(1,0.76f, 0.78f,0.50f); seg(0,0.50f, 0.78f,0.50f); break;
+            case '%': seg(0.10f,0.95f, 0.90f,0.05f); strokeRing(x + cw * 0.22f, y + chH * 0.22f, cw * 0.16f, strokeRad * 1.4f, r, g, b, a);
+                      strokeRing(x + cw * 0.78f, y + chH * 0.78f, cw * 0.16f, strokeRad * 1.4f, r, g, b, a); break;
+            case '-': seg(0.15f,0.5f, 0.85f,0.5f); break;
+            case '+': seg(0.15f,0.5f, 0.85f,0.5f); seg(0.5f,0.18f, 0.5f,0.82f); break;
+            default: break;
+        }
+    }
+
+    void drawText(const char* text, float x, float y, float charW, float charH, float strokeRad,
+                  float r, float g, float b, bool dropShadow = true) {
+        float cx = x;
+        float step = charW * 1.28f;
+        for (const char* p = text; *p; ++p) {
+            if (*p != ' ') {
+                if (dropShadow) {
+                    drawChar(*p, cx + strokeRad * 0.9f, y + strokeRad * 1.1f, charW, charH, strokeRad * 1.18f, 8, 10, 16, 0.65f);
+                }
+                drawChar(*p, cx, y, charW, charH, strokeRad, r, g, b, 1.0f);
+            }
+            cx += (*p == ' ') ? (charW * 0.75f) : step;
+        }
+    }
+};
+
+// ===================== SHADERS (OpenGL ES 3.0 ULTRA HD) =====================
 static const char* kSceneVS = R"(#version 300 es
 precision highp float;
 layout(location = 0) in vec3 aPos;
@@ -171,11 +382,27 @@ uniform vec3 uAmbSky;
 uniform vec3 uAmbGround;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
-uniform vec2 uMatProps; // x = shininess, y = fresnelReflectivity
+uniform vec4 uMatProps; // x = shininess, y = fresnelReflectivity, z = microDetail, w = unlitBillboardBoost
 uniform vec3 uHeadlightPos;
 uniform float uHeadlightStrength;
+uniform float uWetness;
 
 out vec4 FragColor;
+
+// Fast procedural micro-grain for crisp up-close surface sharpness
+float microHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+// ACES Filmic Tone Mapping for rich, punchy cinema-grade contrast
+vec3 acesToneMap(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
 
 void main() {
     vec4 texCol = texture(uTex, vUV);
@@ -184,54 +411,108 @@ void main() {
     vec3 N = normalize(vNormal);
     vec3 L = normalize(uSunDir);
     vec3 V = normalize(uCamPos - vWorldPos);
+
+    // Subtle crisp micro-detail normal & albedo grain for asphalt/concrete (no blurry plastic look)
+    if (uMatProps.z > 0.01) {
+        vec2 dp = floor(vUV * 260.0);
+        float g1 = microHash(dp) - 0.5;
+        float g2 = microHash(dp + vec2(19.3, 47.1)) - 0.5;
+        baseColor *= (1.0 + g1 * 0.09 * uMatProps.z);
+        N = normalize(N + vec3(g1, 0.0, g2) * 0.08 * uMatProps.z);
+    }
+
     vec3 H = normalize(L + V);
 
-    // Hemisphere ambient
+    // Hemisphere ambient lighting
     float hemi = N.y * 0.5 + 0.5;
     vec3 ambient = mix(uAmbGround, uAmbSky, hemi);
 
-    // Key directional light (sun/moon)
+    // Direct sun/moon key light + subtle back-fill rim light for 3D crispness
     float diff = max(dot(N, L), 0.0);
-    vec3 sunLight = uSunColor * diff;
+    float rimFill = max(dot(N, normalize(vec3(-L.x, 0.35, -L.z))), 0.0) * 0.18;
+    vec3 keyLight = uSunColor * diff + uAmbSky * rimFill;
 
-    // Specular + Fresnel reflection (metallic cars, glass towers, wet asphalt)
-    float specPow = max(uMatProps.x, 4.0);
-    float spec = pow(max(dot(N, H), 0.0), specPow) * uMatProps.y;
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0) * uMatProps.y * 0.62;
-    vec3 skyReflect = mix(uFogColor, uAmbSky * 1.45, max(N.y, 0.0));
+    // Sharp GGX-inspired specular highlight + Schlick Fresnel environment reflection
+    float specPow = max(uMatProps.x, 6.0);
+    float normEnergy = (specPow + 8.0) / 36.0;
+    float spec = pow(max(dot(N, H), 0.0), specPow) * uMatProps.y * normEnergy * 0.52;
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0) * uMatProps.y * 0.68;
 
-    vec3 lit = baseColor * (ambient + sunLight) + uSunColor * spec + skyReflect * fresnel;
+    vec3 R = reflect(-V, N);
+    float skyGrad = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 envReflect = mix(uFogColor * 0.85, uAmbSky * 1.75, skyGrad);
+
+    // Wet road colored neon reflection streaks from city & LED billboards during rain
+    if (uWetness > 0.05 && N.y > 0.75) {
+        float streak = sin(vWorldPos.x * 1.4) * cos(vWorldPos.z * 0.12) * 0.5 + 0.5;
+        vec3 cityBounce = mix(vec3(0.95, 0.65, 0.30), vec3(0.20, 0.72, 1.0), streak);
+        envReflect += cityBounce * uWetness * 0.30 * fresnel;
+    }
+
+    vec3 lit = baseColor * (ambient + keyLight) + uSunColor * spec + envReflect * fresnel;
 
     // Dynamic Dual Player Headlight Beams
     if (uHeadlightStrength > 0.01) {
         vec3 toFrag = vWorldPos - uHeadlightPos;
         float fwd = -toFrag.z;
-        if (fwd > 0.4 && fwd < 84.0) {
-            float spread = max(1.5, fwd * 0.25);
-            float latL = abs(toFrag.x + 0.65) / spread;
-            float latR = abs(toFrag.x - 0.65) / spread;
-            float beam = max(exp(-latL * latL * 2.2), exp(-latR * latR * 2.2));
-            float vert = exp(-pow((vWorldPos.y - 0.65) / max(1.3, fwd * 0.13), 2.0));
-            float atten = 1.0 / (1.0 + 0.0020 * fwd * fwd);
-            float facing = max(dot(N, normalize(vec3(0.0, 0.35, 1.0))), 0.25);
-            lit += baseColor * vec3(1.0, 0.96, 0.84) * beam * vert * atten * facing * uHeadlightStrength * 2.8;
+        if (fwd > 0.4 && fwd < 88.0) {
+            float spread = max(1.45, fwd * 0.24);
+            float latL = abs(toFrag.x + 0.66) / spread;
+            float latR = abs(toFrag.x - 0.66) / spread;
+            float beam = max(exp(-latL * latL * 2.4), exp(-latR * latR * 2.4));
+            float vert = exp(-pow((vWorldPos.y - 0.65) / max(1.25, fwd * 0.13), 2.0));
+            float atten = 1.0 / (1.0 + 0.0018 * fwd * fwd);
+            float facing = max(dot(N, normalize(vec3(0.0, 0.35, 1.0))), 0.28);
+            lit += baseColor * vec3(1.0, 0.97, 0.86) * beam * vert * atten * facing * uHeadlightStrength * 3.0;
         }
     }
 
-    // Emissive mask (lit windows, lamps, headlights, taillights)
+    // Crisp self-lit LED Billboard / Skyscraper Windows / Streetlights emissive contribution
     lit += uEmissive * texCol.rgb * texCol.a;
+    if (uMatProps.w > 0.01) {
+        // Ensures HD billboards stay vivid, ultra-sharp, and readable day & night
+        lit = mix(lit, baseColor * (1.12 + uMatProps.w * 0.35), clamp(uMatProps.w, 0.0, 0.88));
+    }
 
-    // Distance fog
+    // Smooth atmospheric depth fog
     float dist = length(uCamPos - vWorldPos);
-    float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.55));
+    float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.60));
     fogFactor = clamp(fogFactor, 0.0, 1.0);
     vec3 finalColor = mix(lit, uFogColor, fogFactor);
 
-    // Filmic tone mapping
-    finalColor = finalColor / (finalColor + vec3(0.82));
-    finalColor = pow(finalColor, vec3(1.0 / 1.08));
+    // ACES Filmic Tone Mapping + slight crisp saturation boost
+    finalColor = acesToneMap(finalColor * 1.06);
+    float luma = dot(finalColor, vec3(0.299, 0.587, 0.114));
+    finalColor = mix(vec3(luma), finalColor, 1.08);
+    finalColor = pow(clamp(finalColor, 0.0, 1.0), vec3(1.0 / 1.04));
 
     FragColor = vec4(finalColor, 1.0);
+}
+)";
+
+static const char* kShadowVS = R"(#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aPos;
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+out vec2 vUV;
+void main() {
+    vUV = aPos;
+    vec4 wp = uModel * vec4(aPos.x - 0.5, 0.0, aPos.y - 0.5, 1.0);
+    gl_Position = uViewProj * wp;
+}
+)";
+
+static const char* kShadowFS = R"(#version 300 es
+precision highp float;
+in vec2 vUV;
+uniform float uAlpha;
+out vec4 FragColor;
+void main() {
+    vec2 d = (vUV - vec2(0.5)) * 2.0;
+    float r = length(d * vec2(1.05, 0.96));
+    float a = smoothstep(1.0, 0.25, r) * uAlpha;
+    FragColor = vec4(0.02, 0.02, 0.04, a);
 }
 )";
 
@@ -265,70 +546,64 @@ float hash21(vec2 p) {
 void main() {
     float t = clamp(vNDC.y * 0.5 + 0.5, 0.0, 1.0);
 
-    // Day sky
-    vec3 dayHor = vec3(0.84, 0.84, 0.88);
-    vec3 dayMid = vec3(0.38, 0.62, 0.88);
-    vec3 dayZen = vec3(0.11, 0.28, 0.58);
+    vec3 dayHor = vec3(0.84, 0.87, 0.92);
+    vec3 dayMid = vec3(0.32, 0.60, 0.90);
+    vec3 dayZen = vec3(0.08, 0.24, 0.56);
     vec3 daySky = mix(mix(dayHor, dayMid, smoothstep(0.38, 0.68, t)), dayZen, smoothstep(0.62, 1.0, t));
 
-    // Sunset sky
-    vec3 sunHor = vec3(0.95, 0.44, 0.22);
-    vec3 sunMid = vec3(0.58, 0.30, 0.48);
-    vec3 sunZen = vec3(0.14, 0.14, 0.34);
+    vec3 sunHor = vec3(0.98, 0.45, 0.20);
+    vec3 sunMid = vec3(0.58, 0.28, 0.48);
+    vec3 sunZen = vec3(0.12, 0.13, 0.34);
     vec3 sunsetSky = mix(mix(sunHor, sunMid, smoothstep(0.38, 0.68, t)), sunZen, smoothstep(0.62, 1.0, t));
 
-    // Night sky
-    vec3 ngtHor = vec3(0.08, 0.11, 0.20);
-    vec3 ngtMid = vec3(0.03, 0.05, 0.12);
-    vec3 ngtZen = vec3(0.01, 0.02, 0.06);
+    vec3 ngtHor = vec3(0.07, 0.10, 0.19);
+    vec3 ngtMid = vec3(0.02, 0.04, 0.11);
+    vec3 ngtZen = vec3(0.01, 0.015, 0.05);
     vec3 nightSky = mix(mix(ngtHor, ngtMid, smoothstep(0.38, 0.68, t)), ngtZen, smoothstep(0.62, 1.0, t));
 
     vec3 sky = mix(daySky, sunsetSky, uSunsetFactor);
     sky = mix(sky, nightSky, uNightFactor);
 
-    // Sun & Moon fade naturally behind gathering clouds
     vec2 p = vec2(vNDC.x * uAspect, vNDC.y);
     float skyClear = 1.0 - uCloudFactor * 0.90;
 
     float sunVisibility = (1.0 - uNightFactor) * skyClear;
     if (sunVisibility > 0.01) {
-        vec2 sunPos = vec2(0.42, mix(0.42, 0.08, uSunsetFactor));
+        vec2 sunPos = vec2(0.42, mix(0.44, 0.08, uSunsetFactor));
         float d = length(p - vec2(sunPos.x * uAspect, sunPos.y));
-        vec3 sunCol = mix(vec3(1.0, 0.85, 0.58), vec3(1.0, 0.48, 0.22), uSunsetFactor);
-        sky += sunCol * exp(-d * 3.6) * 0.58 * sunVisibility;
-        sky += vec3(1.0, 0.96, 0.88) * smoothstep(0.085, 0.045, d) * sunVisibility;
+        vec3 sunCol = mix(vec3(1.0, 0.86, 0.58), vec3(1.0, 0.48, 0.22), uSunsetFactor);
+        sky += sunCol * exp(-d * 3.8) * 0.58 * sunVisibility;
+        sky += vec3(1.0, 0.97, 0.90) * smoothstep(0.080, 0.042, d) * sunVisibility;
     }
 
     float moonVisibility = uNightFactor * skyClear;
     if (moonVisibility > 0.01) {
         vec2 moonPos = vec2(-0.36 * uAspect, 0.50);
         float dm = length(p - moonPos);
-        sky += vec3(0.45, 0.58, 0.85) * exp(-dm * 5.0) * 0.35 * moonVisibility;
-        sky += vec3(0.92, 0.95, 1.0) * smoothstep(0.058, 0.038, dm) * moonVisibility;
+        sky += vec3(0.45, 0.60, 0.88) * exp(-dm * 5.2) * 0.35 * moonVisibility;
+        sky += vec3(0.94, 0.96, 1.0) * smoothstep(0.055, 0.036, dm) * moonVisibility;
 
         if (vNDC.y > 0.05) {
-            vec2 grid = floor(vec2(vNDC.x * 75.0 * uAspect, vNDC.y * 75.0));
+            vec2 grid = floor(vec2(vNDC.x * 85.0 * uAspect, vNDC.y * 85.0));
             float r = hash21(grid);
             if (r > 0.986) {
                 float twinkle = 0.65 + 0.35 * sin(uTime * 3.5 + r * 90.0);
-                sky += vec3(0.85, 0.90, 1.0) * twinkle * smoothstep(0.05, 0.35, vNDC.y) * moonVisibility;
+                sky += vec3(0.86, 0.92, 1.0) * twinkle * smoothstep(0.05, 0.35, vNDC.y) * moonVisibility;
             }
         }
     }
 
-    // Layered animated clouds: soft fair-weather clouds -> dark overcast storm deck
     float cloudA = sin(vNDC.x * 5.2 + uTime * 0.09) * cos(vNDC.y * 9.5 - uTime * 0.04) * 0.5 + 0.5;
     float cloudB = sin(vNDC.x * 11.0 - uTime * 0.14 + 2.1) * cos(vNDC.y * 16.0) * 0.5 + 0.5;
     float cloudPattern = cloudA * 0.65 + cloudB * 0.35;
 
-    vec3 fairCloudCol = mix(vec3(0.95, 0.95, 0.97), vec3(0.98, 0.65, 0.45), uSunsetFactor);
-    sky = mix(sky, fairCloudCol, cloudPattern * 0.16 * (1.0 - uNightFactor) * (1.0 - uCloudFactor));
+    vec3 fairCloudCol = mix(vec3(0.96, 0.97, 0.99), vec3(0.98, 0.65, 0.45), uSunsetFactor);
+    sky = mix(sky, fairCloudCol, cloudPattern * 0.18 * (1.0 - uNightFactor) * (1.0 - uCloudFactor));
 
-    vec3 overcastCol = mix(vec3(0.36, 0.39, 0.45), vec3(0.05, 0.06, 0.11), uNightFactor);
+    vec3 overcastCol = mix(vec3(0.35, 0.39, 0.46), vec3(0.04, 0.06, 0.10), uNightFactor);
     overcastCol = mix(overcastCol, vec3(0.42, 0.28, 0.28), uSunsetFactor * 0.55);
     sky = mix(sky, overcastCol * (0.78 + 0.34 * cloudPattern), uCloudFactor * 0.86);
 
-    // Lightning flash illuminating storm clouds
     sky += vec3(0.75, 0.84, 1.0) * uLightning * (0.55 + 0.45 * cloudPattern);
 
     FragColor = vec4(sky, 1.0);
@@ -379,11 +654,11 @@ void main() {
 
 // ===================== GAME STRUCTURES =====================
 enum WeatherPhase {
-    WEATHER_CLEAR = 0,       // Cerah
-    WEATHER_CLOUDY = 1,      // Mendung sebelum hujan
-    WEATHER_DRIZZLE = 2,     // Gerimis awal
-    WEATHER_HEAVY_RAIN = 3,  // Hujan deras + petir
-    WEATHER_SUBSIDING = 4    // Hujan mulai reda -> kembali cerah
+    WEATHER_CLEAR = 0,
+    WEATHER_CLOUDY = 1,
+    WEATHER_DRIZZLE = 2,
+    WEATHER_HEAVY_RAIN = 3,
+    WEATHER_SUBSIDING = 4
 };
 
 struct TrafficCar {
@@ -450,9 +725,11 @@ struct Engine {
     int height = 720;
     bool animating = false;
     bool glReady = false;
+    float maxAnisotropy = 1.0f;
 
     // Programs
     GLuint progScene = 0;
+    GLuint progShadow = 0;
     GLuint progSky = 0;
     GLuint progRain = 0;
     GLuint progHud = 0;
@@ -462,7 +739,10 @@ struct Engine {
     GLint uTex = -1, uColor = -1, uEmissive = -1, uCamPos = -1;
     GLint uSunDir = -1, uSunColor = -1, uAmbSky = -1, uAmbGround = -1;
     GLint uFogColor = -1, uFogDensity = -1, uMatProps = -1;
-    GLint uHeadlightPos = -1, uHeadlightStrength = -1;
+    GLint uHeadlightPos = -1, uHeadlightStrength = -1, uWetness = -1;
+
+    // Shadow Uniforms
+    GLint uShadViewProj = -1, uShadModel = -1, uShadAlpha = -1;
 
     // Sky Uniforms
     GLint uSkyAspect = -1, uSkyNight = -1, uSkySunset = -1;
@@ -482,11 +762,13 @@ struct Engine {
     GLuint vaoSky = 0, vboSky = 0;
     GLuint vaoRain = 0, vboRain = 0;
 
-    // Procedural Textures
+    // Ultra-HD Procedural Textures
     GLuint texWhite = 0;
     GLuint texAsphalt = 0;
-    GLuint texBuilding = 0;
     GLuint texConcrete = 0;
+    GLuint texBuilding[3] = {0, 0, 0};
+    GLuint texBillboard[4] = {0, 0, 0, 0};
+    GLuint texRoadSign = 0;
 
     // Input state
     std::vector<TouchPoint> touches;
@@ -498,16 +780,16 @@ struct Engine {
     bool tapRestart = false;
 
     // 100% Automatic Time-of-Day & Natural Weather Cycle
-    float timeOfDay = 0.12f;       // 0..1 continuous day -> sunset -> night -> dawn
-    float nightFactor = 0.0f;      // 0..1
-    float sunsetFactor = 0.0f;     // 0..1
+    float timeOfDay = 0.12f;
+    float nightFactor = 0.0f;
+    float sunsetFactor = 0.0f;
 
     WeatherPhase weatherPhase = WEATHER_CLEAR;
     float weatherElapsed = 0.0f;
-    float weatherDuration = 18.0f; // Randomized duration per stage
-    float cloudFactor = 0.0f;      // 0..1 overcast sky cover
-    float rainFactor = 0.0f;       // 0..1 active rainfall intensity (gerimis -> deras -> reda)
-    float wetness = 0.0f;          // 0..1 asphalt & car wetness (dries gradually after rain stops)
+    float weatherDuration = 18.0f;
+    float cloudFactor = 0.0f;
+    float rainFactor = 0.0f;
+    float wetness = 0.0f;
     float lightningFlash = 0.0f;
     float nextLightningIn = 6.0f;
 
@@ -537,7 +819,7 @@ struct Engine {
 
 static constexpr float LANE_X[4] = {-5.7f, -1.9f, 1.9f, 5.7f};
 static constexpr float ROAD_HALF_W = 8.0f;
-static constexpr int NUM_RAINDROPS = 260;
+static constexpr int NUM_RAINDROPS = 280;
 
 static double nowSeconds() {
     timespec ts{};
@@ -587,7 +869,6 @@ static aaudio_data_callback_result_t audioCallback(
         a->noiseRng = a->noiseRng * 1664525u + 1013904223u;
         float white = ((int32_t)(a->noiseRng >> 9) * (1.0f / 4194304.0f)) - 1.0f;
 
-        // 1. Engine Rumble + Turbo
         if (!dead || spd > 1.0f) {
             a->engPhase1 += engFreq * invSr;
             if (a->engPhase1 >= 1.0f) a->engPhase1 -= 1.0f;
@@ -607,7 +888,6 @@ static aaudio_data_callback_result_t audioCallback(
             }
         }
 
-        // 2. Dual-Tone Horn (Klakson)
         if (hornOn) {
             a->hornPhase1 += 415.0f * invSr;
             if (a->hornPhase1 >= 1.0f) a->hornPhase1 -= 1.0f;
@@ -620,28 +900,24 @@ static aaudio_data_callback_result_t audioCallback(
             sample += (h1 * 0.55f + h2 * 0.45f) * 0.24f;
         }
 
-        // 3. Smooth Rain Ambience (scales automatically from gerimis to hujan deras to reda)
         if (rain > 0.005f) {
             a->lpNoise += (white - a->lpNoise) * (0.12f + rain * 0.08f);
             float rainSig = (white * 0.32f + a->lpNoise * 0.68f);
             sample += rainSig * rain * 0.16f;
         }
 
-        // 4. Thunder Rumble
         if (thunder > 0.002f) {
             a->thunderLP += (white - a->thunderLP) * 0.018f;
             sample += a->thunderLP * thunder * 1.15f;
             thunder *= 0.99993f;
         }
 
-        // 5. Near-Miss Whoosh
         if (whoosh > 0.002f) {
             float chime = std::sin((740.0f + whoosh * 420.0f) * a->engPhase2 * TWO_PI);
             sample += (white * 0.22f + chime * 0.14f) * whoosh;
             whoosh *= 0.99975f;
         }
 
-        // 6. Crash SFX
         if (crash > 0.002f) {
             float thud = std::sin(crash * 240.0f) * crash;
             sample += (white * 0.55f + thud * 0.65f) * crash * 0.75f;
@@ -663,10 +939,8 @@ static void startAudio(Engine& e) {
         AAudioStream_requestStart(e.audioStream);
         return;
     }
-
     AAudioStreamBuilder* builder = nullptr;
     if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) return;
-
     AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
     AAudioStreamBuilder_setChannelCount(builder, 1);
@@ -683,7 +957,6 @@ static void startAudio(Engine& e) {
         AAudioStream_requestStart(e.audioStream);
     } else {
         e.audioStream = nullptr;
-        LOGE("AAudio openStream failed: %d", res);
     }
 }
 
@@ -730,148 +1003,501 @@ static GLuint linkProgram(const char* vs, const char* fs) {
     return p;
 }
 
-static GLuint uploadTextureRGBA(int w, int h, const std::vector<uint8_t>& data) {
+static GLuint uploadTextureRGBA(const Engine& e, int w, int h, const std::vector<uint8_t>& data, bool clampEdge = false) {
     GLuint tex = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.data());
     glGenerateMipmap(GL_TEXTURE_2D);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    GLint wrap = clampEdge ? GL_CLAMP_TO_EDGE : GL_REPEAT;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    // Anisotropic filtering prevents blurry textures on angled roads, skyscrapers & billboards!
+    if (e.maxAnisotropy > 1.0f) {
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(e.maxAnisotropy, 16.0f));
+    }
     return tex;
 }
 
-// ===================== PROCEDURAL HD TEXTURES =====================
-static void createProceduralTextures(Engine& e) {
-    std::vector<uint8_t> white = {255, 255, 255, 255};
-    e.texWhite = uploadTextureRGBA(1, 1, white);
-
-    // 4-lane Asphalt Road (512x512)
+// ===================== ULTRA-HD 1024x1024 & 1024x512 TEXTURE GENERATION =====================
+static void createBillboardTextures(Engine& e) {
+    // 1. BILLBOARD 0: "VIR TURBO" — Sleek Racing & Automotive HD Banner (1024x512)
     {
-        const int W = 512, H = 512;
-        std::vector<uint8_t> img(W * H * 4);
+        Canvas2D c(1024, 512);
+        c.fillGradient(10, 16, 38, 128, 12, 28, true, 235);
+        // Dynamic diagonal neon racing stripes & light beams
+        c.drawCapsule(-40, 440, 560, 40, 32, 230, 30, 55, 0.30f);
+        c.drawCapsule(80, 490, 760, 20, 14, 0, 220, 255, 0.45f);
+        c.drawCapsule(160, 510, 860, 30, 6, 255, 255, 255, 0.55f);
+        c.fillCircle(760, 255, 220, 0, 195, 255, 0.22f, true);
+        c.fillCircle(280, 250, 200, 255, 40, 70, 0.18f, true);
+
+        // Sleek vector sports car graphic on right side
+        c.fillRoundedRect(540, 280, 400, 72, 26, 225, 28, 42, 1.0f);
+        c.fillRoundedRect(620, 225, 220, 64, 24, 18, 26, 44, 1.0f);
+        c.drawCapsule(645, 238, 825, 238, 5, 110, 210, 255, 0.85f);
+        // Glowing headlights & tail light bar
+        c.fillCircle(560, 308, 24, 160, 240, 255, 0.75f, true);
+        c.fillCircle(560, 308, 9, 255, 255, 255, 1.0f);
+        c.drawCapsule(900, 305, 938, 305, 7, 255, 35, 35, 1.0f);
+        // Alloy wheels
+        c.fillCircle(635, 352, 42, 18, 20, 24, 1.0f);
+        c.strokeRing(635, 352, 26, 9, 220, 228, 240, 1.0f);
+        c.fillCircle(855, 352, 42, 18, 20, 24, 1.0f);
+        c.strokeRing(855, 352, 26, 9, 220, 228, 240, 1.0f);
+
+        // Top badge & razor-sharp HD headline
+        c.fillRoundedRect(58, 52, 195, 58, 12, 0, 205, 255, 0.95f);
+        c.drawText("GT 2026", 82, 68, 18, 28, 3.2f, 8, 14, 28, false);
+        c.drawText("VIR TURBO", 58, 152, 42, 92, 8.5f, 255, 255, 255, true);
+        c.drawText("ULTRA SPEED", 62, 290, 26, 52, 5.2f, 255, 215, 75, true);
+        c.fillRect(58, 372, 430, 7, 0, 225, 255, 0.95f);
+        c.drawText("POWER MAX", 62, 402, 20, 38, 3.8f, 215, 232, 255, false);
+
+        // Crisp white inner LED border
+        c.fillRect(0, 0, 1024, 10, 0, 215, 255, 0.95f);
+        c.fillRect(0, 502, 1024, 10, 255, 55, 75, 0.95f);
+        e.texBillboard[0] = uploadTextureRGBA(e, 1024, 512, c.data, true);
+    }
+
+    // 2. BILLBOARD 1: "KOPI KOTA" — Luxury Urban Espresso HD Banner (1024x512)
+    {
+        Canvas2D c(1024, 512);
+        c.fillGradient(42, 22, 12, 118, 66, 26, true, 235);
+        // Warm golden studio bokeh circles
+        c.fillCircle(780, 256, 240, 245, 175, 70, 0.22f, true);
+        c.fillCircle(200, 120, 120, 255, 195, 95, 0.14f, true);
+        c.fillCircle(910, 110, 68, 255, 210, 120, 0.18f, true);
+        c.fillCircle(620, 410, 54, 255, 185, 85, 0.16f, true);
+
+        // Luxury Coffee Cup & Saucer Illustration on right
+        c.fillRoundedRect(640, 388, 290, 22, 10, 238, 224, 202, 1.0f);
+        c.fillRoundedRect(692, 222, 186, 168, 34, 246, 238, 226, 1.0f);
+        c.fillRoundedRect(706, 232, 158, 24, 10, 74, 38, 16, 1.0f); // Espresso crema
+        c.strokeRing(885, 298, 42, 16, 242, 232, 218, 1.0f);        // Cup handle
+        c.fillRoundedRect(710, 274, 150, 74, 12, 212, 154, 58, 0.92f); // Gold label band
+        c.drawText("HD", 748, 292, 28, 38, 4.8f, 42, 20, 10, false);
+        // Smooth aromatic steam curls
+        c.drawCapsule(742, 195, 760, 145, 7, 255, 240, 210, 0.65f);
+        c.drawCapsule(760, 145, 740, 100, 6, 255, 240, 210, 0.45f);
+        c.drawCapsule(792, 192, 814, 136, 8, 255, 240, 210, 0.72f);
+        c.drawCapsule(814, 136, 794, 88,  6, 255, 240, 210, 0.45f);
+        c.drawCapsule(838, 198, 852, 152, 6, 255, 240, 210, 0.55f);
+
+        // Crisp Gold Frame & Headline
+        c.fillRect(28, 28, 968, 6, 235, 182, 78, 0.85f);
+        c.fillRect(28, 478, 968, 6, 235, 182, 78, 0.85f);
+        c.drawText("KOPI KOTA", 66, 98, 44, 96, 8.8f, 255, 238, 198, true);
+        c.fillRoundedRect(66, 232, 468, 72, 16, 224, 162, 54, 0.96f);
+        c.drawText("AROMA ASLI", 92, 250, 30, 38, 4.6f, 36, 18, 8, false);
+        c.drawText("100% ARABIKA", 68, 344, 28, 56, 5.2f, 255, 212, 128, true);
+        e.texBillboard[1] = uploadTextureRGBA(e, 1024, 512, c.data, true);
+    }
+
+    // 3. BILLBOARD 2: "NEXUS 5G" — Flagship Smartphone / Tech HD Banner (1024x512)
+    {
+        Canvas2D c(1024, 512);
+        c.fillGradient(18, 12, 58, 10, 122, 182, true, 240);
+        // Futuristic concentric 5G wave rings
+        c.strokeRing(790, 256, 175, 6, 85, 240, 255, 0.45f);
+        c.strokeRing(790, 256, 225, 4, 180, 110, 255, 0.35f);
+        c.fillCircle(790, 256, 200, 40, 220, 255, 0.20f, true);
+
+        // Sleek Flagship Smartphone Graphic on right
+        c.fillRoundedRect(690, 56, 200, 400, 28, 205, 218, 235, 1.0f);   // Titanium frame
+        c.fillRoundedRect(700, 66, 180, 380, 22, 12, 18, 34, 1.0f);      // OLED bezel
+        c.fillRoundedRect(708, 76, 164, 360, 16, 24, 96, 210, 1.0f);     // Vibrant screen
+        c.fillCircle(790, 215, 78, 255, 65, 195, 0.72f, true);           // Wallpaper aurora 1
+        c.fillCircle(760, 315, 72, 0, 240, 255, 0.72f, true);            // Wallpaper aurora 2
+        c.fillRoundedRect(756, 84, 68, 14, 7, 10, 14, 22, 1.0f);         // Dynamic island
+        c.drawText("5G", 748, 220, 34, 66, 6.2f, 255, 255, 255, true);
+
+        // Bold Tech Typography
+        c.fillRoundedRect(60, 54, 240, 56, 28, 165, 65, 255, 0.95f);
+        c.drawText("PRO MAX", 92, 68, 20, 28, 3.4f, 255, 255, 255, false);
+        c.drawText("NEXUS 5G", 60, 148, 46, 98, 9.0f, 255, 255, 255, true);
+        c.drawText("SUPER CEPAT", 62, 286, 30, 58, 5.6f, 95, 245, 255, true);
+        c.drawCapsule(64, 382, 580, 382, 5, 195, 105, 255, 0.95f);
+        c.drawText("ULTRA HD CAMERA", 64, 412, 21, 38, 3.6f, 230, 242, 255, false);
+        e.texBillboard[2] = uploadTextureRGBA(e, 1024, 512, c.data, true);
+    }
+
+    // 4. BILLBOARD 3: "VIR AUTO EV" — Modern Clean Electric Mobility Banner (1024x512)
+    {
+        Canvas2D c(1024, 512);
+        c.fillGradient(8, 56, 76, 18, 152, 138, true, 235);
+        c.fillCircle(790, 256, 220, 120, 255, 220, 0.22f, true);
+        // Clean geometric skyline accent at bottom
+        c.fillRect(0, 415, 1024, 97, 8, 32, 46, 0.82f);
+        c.fillRect(620, 355, 42, 65, 12, 48, 66, 0.9f);
+        c.fillRect(674, 315, 52, 105, 14, 56, 76, 0.9f);
+        c.fillRect(740, 340, 46, 80, 12, 48, 66, 0.9f);
+        c.fillRect(890, 320, 58, 100, 14, 56, 76, 0.9f);
+
+        // Glowing Electric Emblem on right
+        c.strokeRing(795, 235, 124, 16, 255, 255, 255, 0.96f);
+        c.strokeRing(795, 235, 102, 6, 105, 255, 215, 0.92f);
+        // Lightning bolt icon
+        c.drawCapsule(815, 148, 760, 236, 12, 255, 235, 85, 1.0f);
+        c.drawCapsule(760, 236, 822, 236, 12, 255, 235, 85, 1.0f);
+        c.drawCapsule(822, 236, 772, 324, 12, 255, 235, 85, 1.0f);
+
+        // Crisp Clean Typography
+        c.drawText("VIR AUTO", 62, 86, 48, 100, 9.2f, 255, 255, 255, true);
+        c.drawText("MASA DEPAN", 64, 224, 34, 62, 6.0f, 150, 255, 218, true);
+        c.fillRoundedRect(64, 318, 420, 62, 14, 255, 255, 255, 0.95f);
+        c.drawText("ELECTRIC EV", 90, 332, 24, 36, 4.2f, 10, 66, 82, false);
+        c.drawText("JAKARTA HIGHWAY 3D", 64, 444, 22, 36, 3.6f, 200, 248, 238, false);
+        e.texBillboard[3] = uploadTextureRGBA(e, 1024, 512, c.data, true);
+    }
+
+    // 5. OVERHEAD HIGHWAY GANTRY SIGN (1024x256) — Crisp Indonesian Toll Road Sign
+    {
+        Canvas2D c(1024, 256);
+        c.fillGradient(10, 106, 56, 8, 86, 46, false, 180);
+        // Crisp white double highway border
+        c.fillRect(10, 10, 1004, 10, 245, 248, 246, 1.0f);
+        c.fillRect(10, 236, 1004, 10, 245, 248, 246, 1.0f);
+        c.fillRect(10, 10, 10, 236, 245, 248, 246, 1.0f);
+        c.fillRect(1004, 10, 10, 236, 245, 248, 246, 1.0f);
+        // Center vertical divider
+        c.fillRect(508, 28, 8, 200, 245, 248, 246, 0.95f);
+
+        // Left destination: PUSAT KOTA
+        c.drawText("PUSAT KOTA", 46, 46, 32, 64, 6.2f, 255, 255, 255, true);
+        // Downward lane arrows
+        for (int a = 0; a < 2; ++a) {
+            float ax = 155.0f + a * 185.0f;
+            c.drawCapsule(ax, 138, ax, 206, 7.5f, 255, 255, 255, 1.0f);
+            c.drawCapsule(ax - 24, 180, ax, 208, 7.5f, 255, 255, 255, 1.0f);
+            c.drawCapsule(ax + 24, 180, ax, 208, 7.5f, 255, 255, 255, 1.0f);
+        }
+
+        // Right destination: TOL LAYANG / BANDARA
+        c.drawText("TOL BANDARA", 548, 46, 30, 64, 6.0f, 255, 235, 95, true);
+        for (int a = 0; a < 2; ++a) {
+            float ax = 665.0f + a * 185.0f;
+            c.drawCapsule(ax, 138, ax, 206, 7.5f, 255, 235, 95, 1.0f);
+            c.drawCapsule(ax - 24, 180, ax, 208, 7.5f, 255, 235, 95, 1.0f);
+            c.drawCapsule(ax + 24, 180, ax, 208, 7.5f, 255, 235, 95, 1.0f);
+        }
+
+        e.texRoadSign = uploadTextureRGBA(e, 1024, 256, c.data, true);
+    }
+}
+
+static void createProceduralTextures(Engine& e) {
+    // 1. Pure White 1x1 (alpha=255 for emissive lights)
+    std::vector<uint8_t> white = {255, 255, 255, 255};
+    e.texWhite = uploadTextureRGBA(e, 1, 1, white);
+
+    // 2. ULTRA-HD 1024x1024 4-Lane Asphalt Road (razor-sharp aggregate + crisp road markings)
+    {
+        const int W = 1024, H = 1024;
+        std::vector<uint8_t> img((size_t)W * H * 4);
         for (int y = 0; y < H; ++y) {
+            float v = y / (float)H;
+            int y4 = y >> 2;
+            int y16 = y >> 4;
             for (int x = 0; x < W; ++x) {
                 float u = x / (float)W;
-                float v = y / (float)H;
+                int x4 = x >> 2;
+                int x16 = x >> 4;
 
-                uint32_t h1 = hash32((uint32_t)(x + y * 571));
-                uint32_t h2 = hash32((uint32_t)((x / 4) + (y / 4) * 313));
-                float grain = ((h1 & 255) / 255.0f - 0.5f) * 26.0f;
-                float blotch = ((h2 & 255) / 255.0f - 0.5f) * 14.0f;
-                float base = 44.0f + grain + blotch;
+                // Multi-scale crisp asphalt mineral grain (no muddy blur)
+                uint32_t hFine = hash32((uint32_t)(x * 733 + y * 1997));
+                uint32_t hMed  = hash32((uint32_t)(x4 * 313 + y4 * 617));
+                uint32_t hCoar = hash32((uint32_t)(x16 * 151 + y16 * 409));
 
+                float fine  = ((hFine & 255) / 255.0f - 0.5f) * 32.0f;
+                float med   = ((hMed  & 255) / 255.0f - 0.5f) * 14.0f;
+                float coar  = ((hCoar & 255) / 255.0f - 0.5f) * 10.0f;
+                float speck = ((hFine & 0x3FFu) > 995u) ? 26.0f : 0.0f; // Crisp tiny quartz glint
+
+                float base = 42.0f + fine + med + coar + speck;
+
+                // Subtle darker polished rubber tire tracks per lane
                 float lanePos = std::fmod(u * 4.0f, 1.0f);
-                float track1 = std::exp(-std::pow((lanePos - 0.30f) * 10.0f, 2.0f));
-                float track2 = std::exp(-std::pow((lanePos - 0.70f) * 10.0f, 2.0f));
-                base -= (track1 + track2) * 8.0f;
+                float d1 = (lanePos - 0.29f) * 9.5f;
+                float d2 = (lanePos - 0.71f) * 9.5f;
+                float track = std::exp(-d1 * d1) + std::exp(-d2 * d2);
+                base -= track * 9.5f;
 
-                float r = base, g = base, b = base + 3.0f;
-                if (u < 0.032f || u > 0.968f) {
-                    r = 228.0f + grain * 0.4f; g = 178.0f + grain * 0.4f; b = 34.0f;
-                } else if (std::fabs(u - 0.50f) < 0.011f) {
-                    if (v < 0.62f) { r = 238.0f; g = 238.0f; b = 232.0f; }
-                } else if (std::fabs(u - 0.25f) < 0.0085f || std::fabs(u - 0.75f) < 0.0085f) {
-                    if (v < 0.42f) { r = 232.0f; g = 234.0f; b = 238.0f; }
+                float r = base, g = base + 0.5f, b = base + 3.0f;
+                uint8_t glintAlpha = 0;
+
+                // Crisp solid outer yellow shoulder markings with soft anti-aliased edge
+                float edgeL = std::clamp((0.030f - u) * 340.0f, 0.0f, 1.0f);
+                float edgeR = std::clamp((u - 0.970f) * 340.0f, 0.0f, 1.0f);
+                float yellowLine = std::max(edgeL, edgeR);
+                if (yellowLine > 0.01f) {
+                    float paintGrain = fine * 0.35f;
+                    r = r * (1.0f - yellowLine) + (236.0f + paintGrain) * yellowLine;
+                    g = g * (1.0f - yellowLine) + (186.0f + paintGrain) * yellowLine;
+                    b = b * (1.0f - yellowLine) + (32.0f) * yellowLine;
                 }
 
-                int idx = (y * W + x) * 4;
+                // Crisp center double-dashed line at u = 0.50
+                float centerDist = std::fabs(u - 0.50f);
+                if (centerDist < 0.013f && v < 0.62f) {
+                    float aa = std::clamp((0.0115f - centerDist) * 450.0f, 0.0f, 1.0f);
+                    float gap = (std::fabs(centerDist) < 0.0028f) ? 0.0f : 1.0f;
+                    float wMask = aa * gap;
+                    r = r * (1.0f - wMask) + 242.0f * wMask;
+                    g = g * (1.0f - wMask) + 242.0f * wMask;
+                    b = b * (1.0f - wMask) + 236.0f * wMask;
+                }
+
+                // Crisp lane dividers at u = 0.25 and u = 0.75
+                float dLane = std::min(std::fabs(u - 0.25f), std::fabs(u - 0.75f));
+                if (dLane < 0.0095f && v < 0.40f) {
+                    float wMask = std::clamp((0.0082f - dLane) * 520.0f, 0.0f, 1.0f);
+                    r = r * (1.0f - wMask) + 238.0f * wMask;
+                    g = g * (1.0f - wMask) + 240.0f * wMask;
+                    b = b * (1.0f - wMask) + 245.0f * wMask;
+                }
+
+                // Highway glowing reflector studs ("Mata Kucing") between dashes
+                if (dLane < 0.0055f && v > 0.68f && v < 0.71f) {
+                    r = 255.0f; g = 248.0f; b = 215.0f;
+                    glintAlpha = 220;
+                }
+
+                size_t idx = ((size_t)y * W + x) * 4;
                 img[idx + 0] = (uint8_t)std::clamp(r, 0.0f, 255.0f);
                 img[idx + 1] = (uint8_t)std::clamp(g, 0.0f, 255.0f);
                 img[idx + 2] = (uint8_t)std::clamp(b, 0.0f, 255.0f);
+                img[idx + 3] = glintAlpha;
+            }
+        }
+        e.texAsphalt = uploadTextureRGBA(e, W, H, img);
+    }
+
+    // 3. ULTRA-HD 1024x1024 Precast Architectural Concrete (Flyover girders, pillars, sidewalks)
+    {
+        const int W = 1024, H = 1024;
+        std::vector<uint8_t> img((size_t)W * H * 4);
+        for (int y = 0; y < H; ++y) {
+            int panelY = y % 256;
+            bool hSeam = (panelY < 4 || panelY > 253);
+            bool hBevel = (panelY >= 4 && panelY < 8);
+            for (int x = 0; x < W; ++x) {
+                int panelX = x % 256;
+                bool vSeam = (panelX < 3 || panelX > 253);
+                float fine = ((hash32((uint32_t)(x * 419 + y * 911)) & 255) / 255.0f - 0.5f) * 20.0f;
+                float blot = ((hash32((uint32_t)((x >> 4) * 193 + (y >> 4) * 353)) & 255) / 255.0f - 0.5f) * 18.0f;
+                float streak = ((hash32((uint32_t)(x >> 2)) & 255) / 255.0f - 0.5f) * 8.0f;
+
+                float c = 162.0f + fine + blot + streak;
+                if (hSeam || vSeam) c -= 34.0f;
+                else if (hBevel) c += 14.0f;
+
+                // Formwork tie-rod holes in corners of precast concrete slabs
+                int bx = std::min(std::abs(panelX - 36), std::abs(panelX - 220));
+                int by = std::min(std::abs(panelY - 40), std::abs(panelY - 216));
+                if (bx * bx + by * by < 22) c -= 42.0f;
+
+                size_t idx = ((size_t)y * W + x) * 4;
+                img[idx + 0] = (uint8_t)std::clamp(c, 0.0f, 255.0f);
+                img[idx + 1] = (uint8_t)std::clamp(c - 1.5f, 0.0f, 255.0f);
+                img[idx + 2] = (uint8_t)std::clamp(c - 5.0f, 0.0f, 255.0f);
                 img[idx + 3] = 0;
             }
         }
-        e.texAsphalt = uploadTextureRGBA(W, H, img);
+        e.texConcrete = uploadTextureRGBA(e, W, H, img);
     }
 
-    // Modern Glass Skyscraper Facade (512x512, alpha = night window glow mask)
+    // 4. THREE DISTINCT ULTRA-HD 1024x1024 SKYSCRAPER FACADE TEXTURES
+    // Style 0: Crisp Modern Glass Curtain-Wall Office Tower
     {
-        const int W = 512, H = 512;
-        std::vector<uint8_t> img(W * H * 4);
+        const int W = 1024, H = 1024;
+        std::vector<uint8_t> img((size_t)W * H * 4);
         const int cols = 8, rows = 16;
         const int cw = W / cols, ch = H / rows;
-
         for (int y = 0; y < H; ++y) {
+            int cy = y / ch, ly = y % ch;
             for (int x = 0; x < W; ++x) {
-                int cx = x / cw, cy = y / ch;
-                int lx = x % cw, ly = y % ch;
-
-                bool frame = (lx < 5 || lx >= cw - 5 || ly < 6 || ly >= ch - 4);
+                int cx = x / cw, lx = x % cw;
+                bool outerMullion = (lx < 6 || lx >= cw - 6);
+                bool spandrel = (ly < 12 || ly >= ch - 6);
+                bool innerCross = (std::abs(lx - cw / 2) < 2);
                 float r, g, b;
-                uint8_t glowMask = 0;
+                uint8_t glow = 0;
 
-                if (frame) {
-                    float n = (hash32(x * 13 + y * 97) & 31) * 0.4f;
-                    r = 148.0f + n; g = 154.0f + n; b = 164.0f + n;
+                if (outerMullion || spandrel) {
+                    float brushed = ((hash32((uint32_t)(x * 17 + y * 5)) & 31) - 15) * 0.45f;
+                    float bevel = (ly == 12 || lx == 6) ? 24.0f : ((ly == ch - 7) ? -18.0f : 0.0f);
+                    r = 152.0f + brushed + bevel;
+                    g = 160.0f + brushed + bevel;
+                    b = 172.0f + brushed + bevel;
                 } else {
-                    float rnd = hashFloat((uint32_t)(cx * 73 + cy * 199 + 17));
-                    float grad = (float)ly / (float)ch;
-                    if (rnd > 0.62f) {
-                        r = 240.0f - grad * 28.0f;
-                        g = 216.0f - grad * 32.0f;
-                        b = 168.0f - grad * 28.0f;
-                        glowMask = (rnd > 0.78f) ? 255 : 190;
-                    } else if (rnd > 0.34f) {
-                        r = 85.0f + grad * 55.0f;
-                        g = 128.0f + grad * 62.0f;
-                        b = 168.0f + grad * 58.0f;
-                        glowMask = 18;
+                    float rnd = hashFloat((uint32_t)(cx * 79 + cy * 211 + 31));
+                    float gradY = (float)(ly - 12) / (float)(ch - 18);
+                    float diagReflect = std::sin((x * 0.012f + y * 0.008f)) * 12.0f;
+
+                    if (rnd > 0.60f) {
+                        // Crisp lit office interior with ceiling lamp strip & Venetian blinds
+                        float ceilingLight = (ly > ch - 18) ? 28.0f : 0.0f;
+                        float warm = (rnd > 0.80f) ? 1.0f : 0.0f;
+                        r = (warm > 0.5f ? 245.0f : 210.0f) - gradY * 36.0f + ceilingLight;
+                        g = (warm > 0.5f ? 215.0f : 228.0f) - gradY * 32.0f + ceilingLight;
+                        b = (warm > 0.5f ? 158.0f : 244.0f) - gradY * 22.0f + ceilingLight;
+                        glow = (rnd > 0.78f) ? 255 : 195;
+                        // Subtle desk/silhouette in lower quarter
+                        if (gradY < 0.25f && ((lx + cx * 19) % 34) < 12) {
+                            r *= 0.62f; g *= 0.62f; b *= 0.65f;
+                            glow = (uint8_t)(glow * 0.45f);
+                        }
+                    } else if (rnd > 0.30f) {
+                        // Sharp sky-reflecting sapphire glass
+                        r = 76.0f + gradY * 58.0f + diagReflect;
+                        g = 122.0f + gradY * 68.0f + diagReflect;
+                        b = 168.0f + gradY * 64.0f + diagReflect;
+                        glow = 16;
                     } else {
-                        r = 42.0f + grad * 32.0f;
-                        g = 62.0f + grad * 42.0f;
-                        b = 86.0f + grad * 46.0f;
-                        glowMask = 0;
+                        // Deep dark architectural mirror glass
+                        r = 34.0f + gradY * 34.0f + diagReflect * 0.6f;
+                        g = 52.0f + gradY * 44.0f + diagReflect * 0.6f;
+                        b = 78.0f + gradY * 50.0f + diagReflect * 0.6f;
+                        glow = 0;
                     }
-                    if (ly % 6 == 0) { r *= 0.90f; g *= 0.90f; b *= 0.92f; }
+                    // Crisp horizontal Venetian blind lines & slim center mullion
+                    if ((ly % 6) == 0) { r *= 0.91f; g *= 0.91f; b *= 0.93f; }
+                    if (innerCross) { r *= 0.55f; g *= 0.58f; b *= 0.62f; glow = 0; }
                 }
 
-                int idx = (y * W + x) * 4;
+                size_t idx = ((size_t)y * W + x) * 4;
                 img[idx + 0] = (uint8_t)std::clamp(r, 0.0f, 255.0f);
                 img[idx + 1] = (uint8_t)std::clamp(g, 0.0f, 255.0f);
                 img[idx + 2] = (uint8_t)std::clamp(b, 0.0f, 255.0f);
-                img[idx + 3] = glowMask;
+                img[idx + 3] = glow;
             }
         }
-        e.texBuilding = uploadTextureRGBA(W, H, img);
+        e.texBuilding[0] = uploadTextureRGBA(e, W, H, img);
     }
 
-    // Concrete Flyover Texture (256x256)
+    // Style 1: Luxury Concrete & Balcony High-Rise Residential Tower
     {
-        const int W = 256, H = 256;
-        std::vector<uint8_t> img(W * H * 4);
+        const int W = 1024, H = 1024;
+        std::vector<uint8_t> img((size_t)W * H * 4);
+        const int cols = 6, rows = 14;
+        const int cw = W / cols, ch = H / rows;
         for (int y = 0; y < H; ++y) {
+            int cy = y / ch, ly = y % ch;
             for (int x = 0; x < W; ++x) {
-                float n1 = ((hash32(x + y * 317) & 255) / 255.0f - 0.5f) * 20.0f;
-                float n2 = ((hash32((x / 8) + (y / 8) * 193) & 255) / 255.0f - 0.5f) * 18.0f;
-                float seam = (y % 64 < 3 || x % 128 < 2) ? -22.0f : 0.0f;
-                float c = 158.0f + n1 + n2 + seam;
-                int idx = (y * W + x) * 4;
-                img[idx + 0] = (uint8_t)std::clamp(c, 0.0f, 255.0f);
-                img[idx + 1] = (uint8_t)std::clamp(c - 2.0f, 0.0f, 255.0f);
-                img[idx + 2] = (uint8_t)std::clamp(c - 6.0f, 0.0f, 255.0f);
-                img[idx + 3] = 0;
+                int cx = x / cw, lx = x % cw;
+                bool pillar = (lx < 16 || lx >= cw - 16);
+                bool slab = (ly < 16 || ly >= ch - 8);
+                bool rail = (ly >= 16 && ly < 28 && ((lx % 10) < 3 || ly > 24));
+                float r, g, b;
+                uint8_t glow = 0;
+
+                if (pillar || slab) {
+                    float n = ((hash32((uint32_t)(x * 97 + y * 241)) & 63) - 31) * 0.35f;
+                    float ao = (ly == 16 || ly == ch - 9) ? -24.0f : 0.0f;
+                    r = 196.0f + n + ao;
+                    g = 192.0f + n + ao;
+                    b = 184.0f + n + ao;
+                } else {
+                    float rnd = hashFloat((uint32_t)(cx * 113 + cy * 307 + 71));
+                    float gradY = (float)(ly - 16) / (float)(ch - 24);
+                    if (rnd > 0.56f) {
+                        // Warm cozy apartment glow
+                        r = 248.0f - gradY * 26.0f;
+                        g = 198.0f - gradY * 32.0f;
+                        b = 132.0f - gradY * 28.0f;
+                        glow = (rnd > 0.74f) ? 255 : 185;
+                    } else {
+                        // Deep recessed tinted glass balcony doors
+                        r = 38.0f + gradY * 32.0f;
+                        g = 52.0f + gradY * 38.0f;
+                        b = 68.0f + gradY * 42.0f;
+                        glow = 0;
+                    }
+                    if (rail) {
+                        r = 72.0f; g = 76.0f; b = 82.0f; glow = 0;
+                    }
+                }
+                size_t idx = ((size_t)y * W + x) * 4;
+                img[idx + 0] = (uint8_t)std::clamp(r, 0.0f, 255.0f);
+                img[idx + 1] = (uint8_t)std::clamp(g, 0.0f, 255.0f);
+                img[idx + 2] = (uint8_t)std::clamp(b, 0.0f, 255.0f);
+                img[idx + 3] = glow;
             }
         }
-        e.texConcrete = uploadTextureRGBA(W, H, img);
+        e.texBuilding[1] = uploadTextureRGBA(e, W, H, img);
     }
+
+    // Style 2: Sleek Emerald/Sapphire Corporate Skyscraper with Vertical LED Accent Fins
+    {
+        const int W = 1024, H = 1024;
+        std::vector<uint8_t> img((size_t)W * H * 4);
+        const int cols = 10, rows = 18;
+        const int cw = W / cols, ch = H / rows;
+        for (int y = 0; y < H; ++y) {
+            int cy = y / ch, ly = y % ch;
+            for (int x = 0; x < W; ++x) {
+                int cx = x / cw, lx = x % cw;
+                bool ledFin = (cx == 0 && lx < 5) || (cx == cols - 1 && lx >= cw - 5);
+                bool mullion = (lx < 4 || lx >= cw - 4 || ly < 7 || ly >= ch - 4);
+                float r, g, b;
+                uint8_t glow = 0;
+
+                if (ledFin) {
+                    r = 120.0f; g = 232.0f; b = 255.0f;
+                    glow = 255;
+                } else if (mullion) {
+                    r = 88.0f; g = 98.0f; b = 112.0f;
+                } else {
+                    float rnd = hashFloat((uint32_t)(cx * 157 + cy * 389 + 11));
+                    float grad = (float)ly / (float)ch;
+                    if (rnd > 0.64f) {
+                        r = 215.0f - grad * 25.0f;
+                        g = 232.0f - grad * 22.0f;
+                        b = 248.0f - grad * 15.0f;
+                        glow = 230;
+                    } else {
+                        r = 32.0f + grad * 48.0f;
+                        g = 78.0f + grad * 66.0f;
+                        b = 98.0f + grad * 74.0f;
+                        glow = 12;
+                    }
+                }
+                size_t idx = ((size_t)y * W + x) * 4;
+                img[idx + 0] = (uint8_t)std::clamp(r, 0.0f, 255.0f);
+                img[idx + 1] = (uint8_t)std::clamp(g, 0.0f, 255.0f);
+                img[idx + 2] = (uint8_t)std::clamp(b, 0.0f, 255.0f);
+                img[idx + 3] = glow;
+            }
+        }
+        e.texBuilding[2] = uploadTextureRGBA(e, W, H, img);
+    }
+
+    // 5. Generate all 4 Ultra-HD Billboards + Overhead Toll Gantry Sign
+    createBillboardTextures(e);
 }
 
 // ===================== 3D MESH CREATION =====================
 static void createMeshes(Engine& e) {
     static const float boxVerts[] = {
+        // Front (+Z) -> facing camera: u=0..1 left-to-right, v=0..1 bottom-to-top
         -0.5f,-0.5f, 0.5f,  0,0,1,  0,0,   0.5f,-0.5f, 0.5f,  0,0,1,  1,0,   0.5f, 0.5f, 0.5f,  0,0,1,  1,1,
         -0.5f,-0.5f, 0.5f,  0,0,1,  0,0,   0.5f, 0.5f, 0.5f,  0,0,1,  1,1,  -0.5f, 0.5f, 0.5f,  0,0,1,  0,1,
+        // Back (-Z)
          0.5f,-0.5f,-0.5f,  0,0,-1, 0,0,  -0.5f,-0.5f,-0.5f,  0,0,-1, 1,0,  -0.5f, 0.5f,-0.5f,  0,0,-1, 1,1,
          0.5f,-0.5f,-0.5f,  0,0,-1, 0,0,  -0.5f, 0.5f,-0.5f,  0,0,-1, 1,1,   0.5f, 0.5f,-0.5f,  0,0,-1, 0,1,
+        // Right (+X)
          0.5f,-0.5f, 0.5f,  1,0,0,  0,0,   0.5f,-0.5f,-0.5f,  1,0,0,  1,0,   0.5f, 0.5f,-0.5f,  1,0,0,  1,1,
          0.5f,-0.5f, 0.5f,  1,0,0,  0,0,   0.5f, 0.5f,-0.5f,  1,0,0,  1,1,   0.5f, 0.5f, 0.5f,  1,0,0,  0,1,
+        // Left (-X)
         -0.5f,-0.5f,-0.5f, -1,0,0,  0,0,  -0.5f,-0.5f, 0.5f, -1,0,0,  1,0,  -0.5f, 0.5f, 0.5f, -1,0,0,  1,1,
         -0.5f,-0.5f,-0.5f, -1,0,0,  0,0,  -0.5f, 0.5f, 0.5f, -1,0,0,  1,1,  -0.5f, 0.5f,-0.5f, -1,0,0,  0,1,
+        // Top (+Y)
         -0.5f, 0.5f, 0.5f,  0,1,0,  0,0,   0.5f, 0.5f, 0.5f,  0,1,0,  1,0,   0.5f, 0.5f,-0.5f,  0,1,0,  1,1,
         -0.5f, 0.5f, 0.5f,  0,1,0,  0,0,   0.5f, 0.5f,-0.5f,  0,1,0,  1,1,  -0.5f, 0.5f,-0.5f,  0,1,0,  0,1,
+        // Bottom (-Y)
         -0.5f,-0.5f,-0.5f,  0,-1,0, 0,0,   0.5f,-0.5f,-0.5f,  0,-1,0, 1,0,   0.5f,-0.5f, 0.5f,  0,-1,0, 1,1,
         -0.5f,-0.5f,-0.5f,  0,-1,0, 0,0,   0.5f,-0.5f, 0.5f,  0,-1,0, 1,1,  -0.5f,-0.5f, 0.5f,  0,-1,0, 0,1,
     };
@@ -888,8 +1514,9 @@ static void createMeshes(Engine& e) {
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)(6 * sizeof(float)));
 
+    // High-segment smooth 3D Wheels (24 segments)
     std::vector<float> wv;
-    const int segs = 16;
+    const int segs = 24;
     auto pushV = [&](float px, float py, float pz, float nx, float ny, float nz) {
         wv.insert(wv.end(), {px, py, pz, nx, ny, nz, 0.5f, 0.5f});
     };
@@ -973,9 +1600,9 @@ static void resetGame(Engine& e) {
     e.tapRestart = false;
 
     static const Vec3 palette[] = {
-        {0.85f, 0.86f, 0.88f}, {0.14f, 0.16f, 0.20f}, {0.72f, 0.14f, 0.14f},
-        {0.15f, 0.34f, 0.68f}, {0.58f, 0.60f, 0.63f}, {0.82f, 0.62f, 0.12f},
-        {0.12f, 0.48f, 0.36f}
+        {0.88f, 0.90f, 0.92f}, {0.13f, 0.15f, 0.19f}, {0.76f, 0.12f, 0.14f},
+        {0.12f, 0.34f, 0.72f}, {0.56f, 0.60f, 0.65f}, {0.88f, 0.64f, 0.10f},
+        {0.10f, 0.50f, 0.38f}
     };
 
     e.traffic.clear();
@@ -1034,25 +1661,25 @@ static void advanceWeatherPhase(Engine& e) {
     switch (e.weatherPhase) {
         case WEATHER_CLEAR:
             e.weatherPhase = WEATHER_CLOUDY;
-            e.weatherDuration = 7.0f + nextRand(e) * 4.5f;   // 7-11.5s mendung
+            e.weatherDuration = 7.0f + nextRand(e) * 4.5f;
             break;
         case WEATHER_CLOUDY:
             e.weatherPhase = WEATHER_DRIZZLE;
-            e.weatherDuration = 8.0f + nextRand(e) * 4.5f;   // 8-12.5s gerimis
+            e.weatherDuration = 8.0f + nextRand(e) * 4.5f;
             break;
         case WEATHER_DRIZZLE:
             e.weatherPhase = WEATHER_HEAVY_RAIN;
-            e.weatherDuration = 16.0f + nextRand(e) * 9.0f;  // 16-25s hujan deras
+            e.weatherDuration = 16.0f + nextRand(e) * 9.0f;
             e.nextLightningIn = 3.0f + nextRand(e) * 4.0f;
             break;
         case WEATHER_HEAVY_RAIN:
             e.weatherPhase = WEATHER_SUBSIDING;
-            e.weatherDuration = 9.0f + nextRand(e) * 4.5f;   // 9-13.5s mulai reda
+            e.weatherDuration = 9.0f + nextRand(e) * 4.5f;
             break;
         case WEATHER_SUBSIDING:
         default:
             e.weatherPhase = WEATHER_CLEAR;
-            e.weatherDuration = 16.0f + nextRand(e) * 10.0f; // 16-26s cerah
+            e.weatherDuration = 16.0f + nextRand(e) * 10.0f;
             break;
     }
 }
@@ -1060,20 +1687,17 @@ static void advanceWeatherPhase(Engine& e) {
 static void updateEnvironment(Engine& e, float dt) {
     e.elapsed += dt;
 
-    // 1. Automatic Continuous Day -> Sunset -> Night -> Dawn Cycle (~80 seconds per full day)
     e.timeOfDay = std::fmod(e.timeOfDay + dt / 80.0f, 1.0f);
     float targetNight = 0.0f;
     float targetSunset = 0.0f;
     if (e.timeOfDay < 0.36f) {
-        targetNight = 0.0f;
-        targetSunset = 0.0f;
+        targetNight = 0.0f; targetSunset = 0.0f;
     } else if (e.timeOfDay < 0.50f) {
         float p = (e.timeOfDay - 0.36f) / 0.14f;
         targetSunset = std::sin(p * PI);
         targetNight = std::clamp((p - 0.35f) / 0.65f, 0.0f, 1.0f);
     } else if (e.timeOfDay < 0.86f) {
-        targetNight = 1.0f;
-        targetSunset = 0.0f;
+        targetNight = 1.0f; targetSunset = 0.0f;
     } else {
         float p = (e.timeOfDay - 0.86f) / 0.14f;
         targetSunset = std::sin(p * PI) * 0.75f;
@@ -1082,7 +1706,6 @@ static void updateEnvironment(Engine& e, float dt) {
     e.nightFactor  += (targetNight  - e.nightFactor)  * std::min(1.0f, dt * 1.6f);
     e.sunsetFactor += (targetSunset - e.sunsetFactor) * std::min(1.0f, dt * 1.6f);
 
-    // 2. Automatic Weather State Machine (Cerah -> Mendung -> Gerimis -> Hujan Deras -> Reda -> Cerah)
     e.weatherElapsed += dt;
     if (e.weatherElapsed >= e.weatherDuration) {
         advanceWeatherPhase(e);
@@ -1091,22 +1714,10 @@ static void updateEnvironment(Engine& e, float dt) {
     float targetCloud = 0.0f;
     float targetRain  = 0.0f;
     switch (e.weatherPhase) {
-        case WEATHER_CLEAR:
-            targetCloud = 0.0f;
-            targetRain  = 0.0f;
-            break;
-        case WEATHER_CLOUDY:
-            targetCloud = 0.72f;
-            targetRain  = 0.0f;
-            break;
-        case WEATHER_DRIZZLE:
-            targetCloud = 0.90f;
-            targetRain  = 0.36f;
-            break;
-        case WEATHER_HEAVY_RAIN:
-            targetCloud = 1.0f;
-            targetRain  = 1.0f;
-            break;
+        case WEATHER_CLEAR:      targetCloud = 0.0f;  targetRain = 0.0f;  break;
+        case WEATHER_CLOUDY:     targetCloud = 0.72f; targetRain = 0.0f;  break;
+        case WEATHER_DRIZZLE:    targetCloud = 0.90f; targetRain = 0.36f; break;
+        case WEATHER_HEAVY_RAIN: targetCloud = 1.0f;  targetRain = 1.0f;  break;
         case WEATHER_SUBSIDING: {
             float prog = std::clamp(e.weatherElapsed / std::max(1.0f, e.weatherDuration), 0.0f, 1.0f);
             targetCloud = 0.78f * (1.0f - prog * 0.75f);
@@ -1119,7 +1730,6 @@ static void updateEnvironment(Engine& e, float dt) {
     e.rainFactor  += (targetRain  - e.rainFactor)  * std::min(1.0f, dt * 0.55f);
     if (e.rainFactor < 0.004f && targetRain <= 0.0f) e.rainFactor = 0.0f;
 
-    // Asphalt wetness rises during rain, then dries slowly after rain stops (reda)
     if (e.rainFactor > 0.08f) {
         float wetTarget = std::clamp(e.rainFactor * 1.25f, 0.0f, 1.0f);
         e.wetness += (wetTarget - e.wetness) * std::min(1.0f, dt * 0.50f);
@@ -1127,7 +1737,6 @@ static void updateEnvironment(Engine& e, float dt) {
         e.wetness = std::max(0.0f, e.wetness - dt * 0.055f);
     }
 
-    // 3. Automatic Lightning & Thunder only during Heavy Rain
     e.lightningFlash = std::max(0.0f, e.lightningFlash - dt * 3.8f);
     if (e.rainFactor > 0.72f) {
         e.nextLightningIn -= dt;
@@ -1138,7 +1747,6 @@ static void updateEnvironment(Engine& e, float dt) {
         }
     }
 
-    // 4. Update 3D Raindrops
     if (e.rainFactor > 0.015f) {
         float fallBoost = 0.75f + e.rainFactor * 0.45f;
         for (auto& d : e.rainDrops) {
@@ -1276,14 +1884,15 @@ static void updateGame(Engine& e, float dt) {
 static void drawBox(Engine& e, const Mat4& model, GLuint tex,
                     const Vec3& color, const Vec3& emissive,
                     float uvX, float uvY, float offX, float offY,
-                    float shininess, float fresnel) {
+                    float shininess, float fresnel,
+                    float microDetail = 0.0f, float billboardBoost = 0.0f) {
     glBindTexture(GL_TEXTURE_2D, tex);
     glUniformMatrix4fv(e.uModel, 1, GL_FALSE, model.m);
     glUniform3f(e.uColor, color.x, color.y, color.z);
     glUniform3f(e.uEmissive, emissive.x, emissive.y, emissive.z);
     glUniform2f(e.uUVScale, uvX, uvY);
     glUniform2f(e.uUVOffset, offX, offY);
-    glUniform2f(e.uMatProps, shininess, fresnel);
+    glUniform4f(e.uMatProps, shininess, fresnel, microDetail, billboardBoost);
     glBindVertexArray(e.vaoBox);
     glDrawArrays(GL_TRIANGLES, 0, 36);
 }
@@ -1295,82 +1904,190 @@ static void drawWheel(Engine& e, const Mat4& model, const Vec3& color) {
     glUniform3f(e.uEmissive, 0, 0, 0);
     glUniform2f(e.uUVScale, 1, 1);
     glUniform2f(e.uUVOffset, 0, 0);
-    glUniform2f(e.uMatProps, 24.0f, 0.25f);
+    glUniform4f(e.uMatProps, 32.0f, 0.30f, 0.0f, 0.0f);
     glBindVertexArray(e.vaoWheel);
     glDrawArrays(GL_TRIANGLES, 0, e.wheelVertCount);
 }
 
+// Crisp HD Steel-Truss LED Billboard structure along the highway
+static void drawHighwayBillboard(Engine& e, const Mat4& root, float bw, float bh,
+                                 GLuint adTex, float poleHeight) {
+    // Support steel monopole column (if roadside)
+    if (poleHeight > 0.1f) {
+        drawBox(e, root * Mat4::translate(0.0f, -bh * 0.5f - poleHeight * 0.5f, -0.35f)
+                        * Mat4::scale(0.62f, poleHeight, 0.62f),
+                e.texConcrete, Vec3(0.28f, 0.31f, 0.36f), {0,0,0}, 1, 2, 0, 0, 48.0f, 0.45f, 0.3f);
+        // Concrete pedestal base
+        drawBox(e, root * Mat4::translate(0.0f, -bh * 0.5f - poleHeight + 0.45f, -0.35f)
+                        * Mat4::scale(1.45f, 0.90f, 1.45f),
+                e.texConcrete, Vec3(0.65f, 0.67f, 0.69f), {0,0,0}, 1, 1, 0, 0, 14.0f, 0.12f, 0.4f);
+    }
+
+    // Metallic dark outer casing / structural frame bezel
+    drawBox(e, root * Mat4::translate(0.0f, 0.0f, -0.18f) * Mat4::scale(bw + 0.38f, bh + 0.38f, 0.34f),
+            e.texWhite, Vec3(0.14f, 0.16f, 0.20f), {0,0,0}, 1, 1, 0, 0, 64.0f, 0.55f);
+
+    // Top spotlight arms + glowing LED floodlights at night/dusk
+    float spotPower = 0.20f + e.nightFactor * 2.4f + e.sunsetFactor * 1.0f + e.cloudFactor * 0.6f;
+    Vec3 spotGlow = Vec3(1.0f, 0.95f, 0.85f) * spotPower;
+    for (int s = -1; s <= 1; s += 2) {
+        float sx = s * (bw * 0.30f);
+        drawBox(e, root * Mat4::translate(sx, bh * 0.5f + 0.22f, 0.28f) * Mat4::scale(0.12f, 0.10f, 0.72f),
+                e.texWhite, Vec3(0.22f, 0.24f, 0.28f), {0,0,0}, 1, 1, 0, 0, 48.0f, 0.4f);
+        drawBox(e, root * Mat4::translate(sx, bh * 0.5f + 0.18f, 0.62f) * Mat4::scale(0.46f, 0.12f, 0.18f),
+                e.texWhite, Vec3(1.0f, 0.98f, 0.92f), spotGlow, 1, 1, 0, 0, 24.0f, 0.2f);
+    }
+
+    // Razor-sharp HD LED Artwork Screen (front +Z face carries exact 1024x512 HD art)
+    float ledEmissive = 0.28f + e.nightFactor * 0.92f + e.sunsetFactor * 0.45f + e.cloudFactor * 0.30f;
+    float unlitBoost  = 0.52f + e.nightFactor * 0.32f;
+    drawBox(e, root * Mat4::translate(0.0f, 0.0f, 0.02f) * Mat4::scale(bw, bh, 0.08f),
+            adTex, Vec3(1.0f, 1.0f, 1.0f), Vec3(ledEmissive, ledEmissive, ledEmissive),
+            1.0f, 1.0f, 0.0f, 0.0f, 96.0f, 0.32f, 0.0f, unlitBoost);
+}
+
 static void drawDetailedVehicle(Engine& e, const Mat4& root, const Vec3& bodyColor,
                                 int type, bool isPlayer, bool braking) {
-    float headMult = 1.0f + e.nightFactor * 2.4f + e.cloudFactor * 0.55f + e.rainFactor * 0.45f;
-    float tailMult = (braking ? 2.8f : 1.0f) + e.nightFactor * 1.4f + e.rainFactor * 0.4f;
+    float headMult = 1.0f + e.nightFactor * 2.6f + e.cloudFactor * 0.55f + e.rainFactor * 0.45f;
+    float tailMult = (braking ? 3.2f : 1.05f) + e.nightFactor * 1.5f + e.rainFactor * 0.4f;
+    float wetShine = 96.0f + e.wetness * 64.0f;
+    float wetFresnel = 0.80f + e.wetness * 0.18f;
 
     if (type == 2) {
-        drawBox(e, root * Mat4::translate(0, 1.55f, 0.35f) * Mat4::scale(2.35f, 2.3f, 5.2f),
-                e.texWhite, Vec3(0.90f, 0.91f, 0.93f), {0,0,0}, 1,1,0,0, 32.0f + e.wetness * 40.0f, 0.35f + e.wetness * 0.25f);
-        drawBox(e, root * Mat4::translate(0, 1.25f, -2.85f) * Mat4::scale(2.25f, 1.85f, 1.6f),
-                e.texWhite, bodyColor, {0,0,0}, 1,1,0,0, 48.0f + e.wetness * 40.0f, 0.55f + e.wetness * 0.25f);
-        drawBox(e, root * Mat4::translate(0, 1.55f, -3.66f) * Mat4::scale(2.0f, 0.85f, 0.08f),
-                e.texWhite, Vec3(0.08f, 0.12f, 0.18f), {0,0,0}, 1,1,0,0, 96.0f, 0.90f);
-        drawBox(e, root * Mat4::translate(-0.85f, 0.72f, 2.96f) * Mat4::scale(0.45f, 0.22f, 0.08f),
-                e.texWhite, Vec3(0.95f, 0.1f, 0.1f), Vec3(1.2f, 0.05f, 0.05f) * tailMult, 1,1,0,0, 16.0f, 0.2f);
-        drawBox(e, root * Mat4::translate( 0.85f, 0.72f, 2.96f) * Mat4::scale(0.45f, 0.22f, 0.08f),
-                e.texWhite, Vec3(0.95f, 0.1f, 0.1f), Vec3(1.2f, 0.05f, 0.05f) * tailMult, 1,1,0,0, 16.0f, 0.2f);
+        // Detailed Cargo Truck / Box Van
+        drawBox(e, root * Mat4::translate(0, 1.62f, 0.40f) * Mat4::scale(2.38f, 2.38f, 5.25f),
+                e.texWhite, Vec3(0.92f, 0.93f, 0.95f), {0,0,0}, 1,1,0,0, 42.0f + e.wetness * 48.0f, 0.42f + e.wetness * 0.25f);
+        // Side cargo stripe
+        drawBox(e, root * Mat4::translate(0, 1.65f, 0.40f) * Mat4::scale(2.41f, 0.34f, 5.10f),
+                e.texWhite, bodyColor, {0,0,0}, 1,1,0,0, 56.0f, 0.45f);
+        drawBox(e, root * Mat4::translate(0, 1.25f, -2.85f) * Mat4::scale(2.26f, 1.88f, 1.65f),
+                e.texWhite, bodyColor, {0,0,0}, 1,1,0,0, wetShine, wetFresnel);
+        drawBox(e, root * Mat4::translate(0, 1.58f, -3.68f) * Mat4::scale(2.04f, 0.88f, 0.08f),
+                e.texWhite, Vec3(0.06f, 0.10f, 0.16f), {0,0,0}, 1,1,0,0, 140.0f, 0.96f);
+        // Rear bumper + taillights + license plate
+        drawBox(e, root * Mat4::translate(0, 0.44f, 3.04f) * Mat4::scale(2.30f, 0.24f, 0.16f),
+                e.texWhite, Vec3(0.18f, 0.19f, 0.22f), {0,0,0}, 1,1,0,0, 48.0f, 0.4f);
+        drawBox(e, root * Mat4::translate(-0.88f, 0.72f, 3.04f) * Mat4::scale(0.48f, 0.22f, 0.08f),
+                e.texWhite, Vec3(0.98f, 0.10f, 0.10f), Vec3(1.2f, 0.05f, 0.05f) * tailMult, 1,1,0,0, 16.0f, 0.2f);
+        drawBox(e, root * Mat4::translate( 0.88f, 0.72f, 3.04f) * Mat4::scale(0.48f, 0.22f, 0.08f),
+                e.texWhite, Vec3(0.98f, 0.10f, 0.10f), Vec3(1.2f, 0.05f, 0.05f) * tailMult, 1,1,0,0, 16.0f, 0.2f);
         float wz[2] = {-2.2f, 1.75f};
         for (int i = 0; i < 2; ++i) {
             for (int side = -1; side <= 1; side += 2) {
-                Mat4 wm = root * Mat4::translate(side * 1.15f, 0.45f, wz[i])
-                               * Mat4::rotateX(-e.wheelSpin) * Mat4::scale(0.32f, 0.9f, 0.9f);
-                drawWheel(e, wm, Vec3(0.09f, 0.09f, 0.10f));
+                Mat4 wm = root * Mat4::translate(side * 1.15f, 0.46f, wz[i])
+                               * Mat4::rotateX(-e.wheelSpin) * Mat4::scale(0.34f, 0.92f, 0.92f);
+                drawWheel(e, wm, Vec3(0.08f, 0.08f, 0.09f));
             }
         }
         return;
     }
 
-    float hBody = (type == 1) ? 0.78f : 0.62f;
-    float hCabin = (type == 1) ? 0.72f : 0.56f;
-    float lCabin = (type == 1) ? 2.65f : 2.10f;
+    // High-Detail Sports Car / Sedan / SUV
+    float hBody = (type == 1) ? 0.78f : 0.60f;
+    float hCabin = (type == 1) ? 0.72f : 0.54f;
+    float lCabin = (type == 1) ? 2.65f : 2.08f;
 
-    float wetShine = 80.0f + e.wetness * 56.0f;
-    float wetFresnel = 0.78f + e.wetness * 0.20f;
-
-    drawBox(e, root * Mat4::translate(0, 0.55f, 0) * Mat4::scale(1.92f, hBody, 4.35f),
+    // Lower chassis & sculpted metallic body
+    drawBox(e, root * Mat4::translate(0, 0.54f, 0) * Mat4::scale(1.94f, hBody, 4.42f),
             e.texWhite, bodyColor, {0,0,0}, 1,1,0,0, wetShine, wetFresnel);
-    drawBox(e, root * Mat4::translate(0, 0.55f + hBody * 0.5f + hCabin * 0.48f, 0.15f)
+    // Carbon lower side-skirts & rear diffuser
+    drawBox(e, root * Mat4::translate(0, 0.24f, 0.02f) * Mat4::scale(1.98f, 0.16f, 4.46f),
+            e.texWhite, Vec3(0.09f, 0.10f, 0.12f), {0,0,0}, 1,1,0,0, 48.0f, 0.45f);
+    // Upper cabin roof
+    drawBox(e, root * Mat4::translate(0, 0.54f + hBody * 0.5f + hCabin * 0.48f, 0.16f)
                     * Mat4::scale(1.56f, hCabin, lCabin),
-            e.texWhite, bodyColor * 0.92f, {0,0,0}, 1,1,0,0, wetShine, wetFresnel);
-    drawBox(e, root * Mat4::translate(0, 0.55f + hBody * 0.5f + hCabin * 0.45f, 0.15f)
-                    * Mat4::scale(1.60f, hCabin * 0.72f, lCabin * 0.96f),
-            e.texWhite, Vec3(0.07f, 0.10f, 0.15f), {0,0,0}, 1,1,0,0, 128.0f, 0.95f);
+            e.texWhite, bodyColor * 0.94f, {0,0,0}, 1,1,0,0, wetShine, wetFresnel);
+    // Glossy panoramic tinted windows
+    drawBox(e, root * Mat4::translate(0, 0.54f + hBody * 0.5f + hCabin * 0.45f, 0.16f)
+                    * Mat4::scale(1.61f, hCabin * 0.74f, lCabin * 0.96f),
+            e.texWhite, Vec3(0.05f, 0.08f, 0.14f), {0,0,0}, 1,1,0,0, 160.0f, 0.98f);
 
-    if (isPlayer) {
-        drawBox(e, root * Mat4::translate(0, 1.05f, 1.98f) * Mat4::scale(1.78f, 0.08f, 0.34f),
-                e.texWhite, Vec3(0.10f, 0.10f, 0.12f), {0,0,0}, 1,1,0,0, 64.0f, 0.6f);
+    // Side mirrors
+    for (int side = -1; side <= 1; side += 2) {
+        drawBox(e, root * Mat4::translate(side * 1.04f, 0.90f, -0.58f) * Mat4::scale(0.22f, 0.12f, 0.18f),
+                e.texWhite, bodyColor, {0,0,0}, 1,1,0,0, wetShine, wetFresnel);
     }
 
+    // Player sports GT wing + racing center stripe + dual chrome exhaust tips
+    if (isPlayer) {
+        drawBox(e, root * Mat4::translate(0, 1.06f, 2.02f) * Mat4::scale(1.86f, 0.07f, 0.34f),
+                e.texWhite, Vec3(0.08f, 0.09f, 0.11f), {0,0,0}, 1,1,0,0, 88.0f, 0.72f);
+        drawBox(e, root * Mat4::translate(-0.52f, 0.90f, 2.00f) * Mat4::scale(0.08f, 0.30f, 0.20f),
+                e.texWhite, Vec3(0.08f, 0.09f, 0.11f), {0,0,0}, 1,1,0,0, 64.0f, 0.5f);
+        drawBox(e, root * Mat4::translate( 0.52f, 0.90f, 2.00f) * Mat4::scale(0.08f, 0.30f, 0.20f),
+                e.texWhite, Vec3(0.08f, 0.09f, 0.11f), {0,0,0}, 1,1,0,0, 64.0f, 0.5f);
+        // Subtle twin white GT hood/roof stripe
+        drawBox(e, root * Mat4::translate(-0.14f, 0.855f, -1.30f) * Mat4::scale(0.14f, 0.02f, 1.60f),
+                e.texWhite, Vec3(0.96f, 0.97f, 1.0f), {0,0,0}, 1,1,0,0, 96.0f, 0.7f);
+        drawBox(e, root * Mat4::translate( 0.14f, 0.855f, -1.30f) * Mat4::scale(0.14f, 0.02f, 1.60f),
+                e.texWhite, Vec3(0.96f, 0.97f, 1.0f), {0,0,0}, 1,1,0,0, 96.0f, 0.7f);
+    }
+
+    // Crisp Headlights (LED projector style)
     Vec3 headGlow = Vec3(1.3f, 1.25f, 1.0f) * headMult;
-    drawBox(e, root * Mat4::translate(-0.66f, 0.58f, -2.18f) * Mat4::scale(0.42f, 0.18f, 0.06f),
-            e.texWhite, Vec3(1.0f, 0.98f, 0.86f), headGlow, 1,1,0,0, 32.0f, 0.4f);
-    drawBox(e, root * Mat4::translate( 0.66f, 0.58f, -2.18f) * Mat4::scale(0.42f, 0.18f, 0.06f),
-            e.texWhite, Vec3(1.0f, 0.98f, 0.86f), headGlow, 1,1,0,0, 32.0f, 0.4f);
+    drawBox(e, root * Mat4::translate(-0.68f, 0.58f, -2.22f) * Mat4::scale(0.46f, 0.16f, 0.06f),
+            e.texWhite, Vec3(1.0f, 0.98f, 0.90f), headGlow, 1,1,0,0, 32.0f, 0.4f);
+    drawBox(e, root * Mat4::translate( 0.68f, 0.58f, -2.22f) * Mat4::scale(0.46f, 0.16f, 0.06f),
+            e.texWhite, Vec3(1.0f, 0.98f, 0.90f), headGlow, 1,1,0,0, 32.0f, 0.4f);
 
-    Vec3 tailGlow = Vec3(1.2f, 0.06f, 0.05f) * tailMult;
-    drawBox(e, root * Mat4::translate(-0.66f, 0.62f, 2.18f) * Mat4::scale(0.48f, 0.16f, 0.06f),
-            e.texWhite, Vec3(0.95f, 0.1f, 0.1f), tailGlow, 1,1,0,0, 32.0f, 0.3f);
-    drawBox(e, root * Mat4::translate( 0.66f, 0.62f, 2.18f) * Mat4::scale(0.48f, 0.16f, 0.06f),
-            e.texWhite, Vec3(0.95f, 0.1f, 0.1f), tailGlow, 1,1,0,0, 32.0f, 0.3f);
+    // Modern full-width LED tail light bar + white license plate
+    Vec3 tailGlow = Vec3(1.25f, 0.06f, 0.05f) * tailMult;
+    drawBox(e, root * Mat4::translate(-0.66f, 0.63f, 2.22f) * Mat4::scale(0.54f, 0.14f, 0.06f),
+            e.texWhite, Vec3(0.98f, 0.08f, 0.08f), tailGlow, 1,1,0,0, 32.0f, 0.3f);
+    drawBox(e, root * Mat4::translate( 0.66f, 0.63f, 2.22f) * Mat4::scale(0.54f, 0.14f, 0.06f),
+            e.texWhite, Vec3(0.98f, 0.08f, 0.08f), tailGlow, 1,1,0,0, 32.0f, 0.3f);
+    if (isPlayer) {
+        drawBox(e, root * Mat4::translate(0.0f, 0.63f, 2.22f) * Mat4::scale(0.84f, 0.05f, 0.05f),
+                e.texWhite, Vec3(0.98f, 0.08f, 0.08f), tailGlow * 0.85f, 1,1,0,0, 32.0f, 0.3f);
+    }
+    drawBox(e, root * Mat4::translate(0.0f, 0.42f, 2.22f) * Mat4::scale(0.52f, 0.16f, 0.05f),
+            e.texWhite, Vec3(0.94f, 0.95f, 0.96f), Vec3(0.22f, 0.24f, 0.26f) * (0.2f + e.nightFactor), 1,1,0,0, 24.0f, 0.2f);
 
-    float wz[2] = {-1.38f, 1.38f};
+    // 4 Smooth Rotating Wheels + Metallic Silver Alloy Rims
+    float wz[2] = {-1.40f, 1.40f};
     for (int i = 0; i < 2; ++i) {
         for (int side = -1; side <= 1; side += 2) {
-            Mat4 wm = root * Mat4::translate(side * 0.94f, 0.36f, wz[i])
+            Mat4 wm = root * Mat4::translate(side * 0.95f, 0.36f, wz[i])
                            * Mat4::rotateX(-e.wheelSpin) * Mat4::scale(0.28f, 0.72f, 0.72f);
-            drawWheel(e, wm, Vec3(0.08f, 0.08f, 0.09f));
-            Mat4 rim = root * Mat4::translate(side * 0.98f, 0.36f, wz[i])
-                            * Mat4::rotateX(-e.wheelSpin) * Mat4::scale(0.24f, 0.44f, 0.44f);
-            drawWheel(e, rim, Vec3(0.78f, 0.80f, 0.84f));
+            drawWheel(e, wm, Vec3(0.07f, 0.07f, 0.08f));
+            Mat4 rim = root * Mat4::translate(side * 0.99f, 0.36f, wz[i])
+                            * Mat4::rotateX(-e.wheelSpin) * Mat4::scale(0.24f, 0.46f, 0.46f);
+            drawWheel(e, rim, Vec3(0.82f, 0.85f, 0.90f));
         }
     }
+}
+
+static void renderVehicleShadows(Engine& e, const Mat4& vp) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+
+    glUseProgram(e.progShadow);
+    glUniformMatrix4fv(e.uShadViewProj, 1, GL_FALSE, vp.m);
+    float shadowOpacity = 0.62f * (1.0f - e.nightFactor * 0.38f);
+    glUniform1f(e.uShadAlpha, shadowOpacity);
+    glBindVertexArray(e.vaoQuad);
+
+    // Player contact shadow
+    {
+        Mat4 sm = Mat4::translate(e.playerX, 0.025f, 0.0f) * Mat4::scale(2.45f, 1.0f, 5.10f);
+        glUniformMatrix4fv(e.uShadModel, 1, GL_FALSE, sm.m);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+    }
+    // Traffic contact shadows
+    for (const auto& c : e.traffic) {
+        if (c.z < -220.0f || c.z > 20.0f) continue;
+        float sw = (c.type == 2) ? 2.95f : 2.40f;
+        float sl = (c.type == 2) ? 7.60f : 5.00f;
+        Mat4 sm = Mat4::translate(c.x, 0.025f, c.z) * Mat4::scale(sw, 1.0f, sl);
+        glUniformMatrix4fv(e.uShadModel, 1, GL_FALSE, sm.m);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+    }
+
+    glEnable(GL_CULL_FACE);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
 }
 
 static void renderRain(Engine& e, const Mat4& vp) {
@@ -1380,7 +2097,7 @@ static void renderRain(Engine& e, const Mat4& vp) {
     float* dst = e.rainVertBuf.data();
     float streakLen = 0.85f + e.rainFactor * 0.45f + e.speed * 0.018f;
     float slantZ = e.speed * 0.025f;
-    float halfW = 0.022f + e.rainFactor * 0.008f;
+    float halfW = 0.020f + e.rainFactor * 0.008f;
 
     for (int i = 0; i < activeDrops; ++i) {
         const auto& d = e.rainDrops[i];
@@ -1466,20 +2183,16 @@ static void renderHud(Engine& e) {
     glUseProgram(e.progHud);
     glBindVertexArray(e.vaoQuad);
 
-    // Top-left Speedometer Panel (KM/H)
     drawHudRect(e, 0.025f, 0.82f, 0.20f, 0.14f, 0.05f, 0.08f, 0.12f, 0.68f);
     int kmh = (int)(e.speed * 3.6f);
     drawNumber(e, kmh, 0.042f, 0.855f, 0.028f, 0.075f, 0.18f, 0.92f, 1.0f, 0.98f);
 
-    // Nitro Bar
     drawHudRect(e, 0.025f, 0.775f, 0.20f, 0.032f, 0.08f, 0.10f, 0.14f, 0.72f);
     drawHudRect(e, 0.028f, 0.780f, 0.194f * e.nitro, 0.022f, 1.0f, 0.55f, 0.10f, 0.95f);
 
-    // Top-right Score Panel
     drawHudRect(e, 0.74f, 0.82f, 0.235f, 0.14f, 0.05f, 0.08f, 0.12f, 0.68f);
     drawNumber(e, (int)e.score, 0.758f, 0.855f, 0.024f, 0.070f, 1.0f, 0.90f, 0.28f, 0.98f);
 
-    // Top-Center Near-Miss Combo Flash
     if (e.nearMissFlash > 0.02f) {
         drawHudRect(e, 0.39f, 0.85f, 0.22f, 0.095f, 0.10f, 0.95f, 0.45f, 0.82f * e.nearMissFlash);
         drawNumber(e, e.combo, 0.485f, 0.870f, 0.026f, 0.055f, 1.0f, 1.0f, 1.0f, e.nearMissFlash);
@@ -1491,17 +2204,16 @@ static void renderHud(Engine& e) {
     drawHudRect(e, 0.065f, 0.155f, 0.055f, 0.030f, 1, 1, 1, 0.85f);
     drawHudRect(e, 0.220f, 0.155f, 0.055f, 0.030f, 1, 1, 1, 0.85f);
 
-    // Horn Button ("Klakson" - Amber button above Brake)
+    // Horn Button (Amber)
     drawHudRect(e, 0.68f, 0.35f, 0.125f, 0.135f, 1.0f, 0.76f, 0.10f, e.btnHorn ? 0.82f : 0.36f);
     drawHudRect(e, 0.715f, 0.402f, 0.022f, 0.032f, 1, 1, 1, 0.92f);
     drawHudRect(e, 0.745f, 0.388f, 0.012f, 0.060f, 1, 1, 1, 0.92f);
     drawHudRect(e, 0.764f, 0.376f, 0.012f, 0.084f, 1, 1, 1, 0.78f);
 
-    // Brake (Red) & Gas/Nitro (Green) Pedals (Bottom-Right)
+    // Brake (Red) & Gas/Nitro (Green) Pedals
     drawHudRect(e, 0.68f, 0.05f, 0.125f, 0.25f, 0.95f, 0.20f, 0.18f, e.btnBrake ? 0.68f : 0.32f);
     drawHudRect(e, 0.83f, 0.05f, 0.145f, 0.32f, 0.12f, 0.85f, 0.38f, e.btnGas ? 0.72f : 0.34f);
 
-    // Game Over Overlay
     if (e.gameOver) {
         drawHudRect(e, 0.0f, 0.0f, 1.0f, 1.0f, 0.55f, 0.05f, 0.05f, 0.42f);
         drawHudRect(e, 0.28f, 0.34f, 0.44f, 0.32f, 0.06f, 0.07f, 0.10f, 0.88f);
@@ -1522,7 +2234,7 @@ static void renderFrame(Engine& e) {
 
     float aspect = (e.height > 0) ? (float)e.width / (float)e.height : 1.777f;
 
-    // 1. Dynamic Sky Backdrop
+    // 1. Sky Backdrop
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glUseProgram(e.progSky);
@@ -1537,24 +2249,24 @@ static void renderFrame(Engine& e) {
     glDepthMask(GL_TRUE);
     glEnable(GL_DEPTH_TEST);
 
-    // 2. Dynamic Lighting & Atmosphere (responds smoothly to day/night, clouds, and rain)
-    Vec3 sunCol = lerpVec3(Vec3(1.05f, 0.94f, 0.80f), Vec3(1.10f, 0.56f, 0.30f), e.sunsetFactor);
-    sunCol = lerpVec3(sunCol, Vec3(0.24f, 0.32f, 0.52f), e.nightFactor);
-    sunCol = sunCol * (1.0f - e.cloudFactor * 0.52f) + Vec3(0.75f, 0.82f, 0.95f) * e.lightningFlash;
+    // 2. Dynamic Atmosphere & Lighting
+    Vec3 sunCol = lerpVec3(Vec3(1.12f, 1.00f, 0.86f), Vec3(1.18f, 0.58f, 0.30f), e.sunsetFactor);
+    sunCol = lerpVec3(sunCol, Vec3(0.24f, 0.34f, 0.56f), e.nightFactor);
+    sunCol = sunCol * (1.0f - e.cloudFactor * 0.50f) + Vec3(0.75f, 0.84f, 0.98f) * e.lightningFlash;
 
-    Vec3 ambSky = lerpVec3(Vec3(0.36f, 0.44f, 0.56f), Vec3(0.42f, 0.28f, 0.34f), e.sunsetFactor);
-    ambSky = lerpVec3(ambSky, Vec3(0.08f, 0.11f, 0.22f), e.nightFactor);
-    ambSky = ambSky * (1.0f - e.cloudFactor * 0.32f) + Vec3(0.35f, 0.40f, 0.50f) * e.lightningFlash;
+    Vec3 ambSky = lerpVec3(Vec3(0.38f, 0.48f, 0.62f), Vec3(0.44f, 0.30f, 0.36f), e.sunsetFactor);
+    ambSky = lerpVec3(ambSky, Vec3(0.08f, 0.12f, 0.24f), e.nightFactor);
+    ambSky = ambSky * (1.0f - e.cloudFactor * 0.30f) + Vec3(0.35f, 0.42f, 0.52f) * e.lightningFlash;
 
-    Vec3 ambGnd = lerpVec3(Vec3(0.16f, 0.15f, 0.17f), Vec3(0.04f, 0.05f, 0.09f), e.nightFactor);
+    Vec3 ambGnd = lerpVec3(Vec3(0.16f, 0.16f, 0.18f), Vec3(0.04f, 0.05f, 0.09f), e.nightFactor);
 
-    Vec3 fogCol = lerpVec3(Vec3(0.76f, 0.81f, 0.88f), Vec3(0.78f, 0.46f, 0.34f), e.sunsetFactor);
+    Vec3 fogCol = lerpVec3(Vec3(0.76f, 0.82f, 0.90f), Vec3(0.80f, 0.46f, 0.34f), e.sunsetFactor);
     fogCol = lerpVec3(fogCol, Vec3(0.05f, 0.07f, 0.14f), e.nightFactor);
-    Vec3 overcastFog = lerpVec3(Vec3(0.42f, 0.46f, 0.52f), Vec3(0.04f, 0.05f, 0.09f), e.nightFactor);
-    fogCol = lerpVec3(fogCol, overcastFog, e.cloudFactor * 0.78f) + Vec3(0.32f, 0.38f, 0.48f) * e.lightningFlash;
+    Vec3 overcastFog = lerpVec3(Vec3(0.42f, 0.46f, 0.54f), Vec3(0.04f, 0.05f, 0.09f), e.nightFactor);
+    fogCol = lerpVec3(fogCol, overcastFog, e.cloudFactor * 0.76f) + Vec3(0.32f, 0.38f, 0.48f) * e.lightningFlash;
 
-    float fogDensity = 0.0044f + e.cloudFactor * 0.0018f + e.rainFactor * 0.0032f + e.nightFactor * 0.0012f;
-    float headlightStrength = std::clamp(e.nightFactor * 1.15f + e.cloudFactor * 0.32f + e.rainFactor * 0.35f + e.sunsetFactor * 0.35f, 0.0f, 1.35f);
+    float fogDensity = 0.0038f + e.cloudFactor * 0.0018f + e.rainFactor * 0.0032f + e.nightFactor * 0.0010f;
+    float headlightStrength = std::clamp(e.nightFactor * 1.20f + e.cloudFactor * 0.32f + e.rainFactor * 0.35f + e.sunsetFactor * 0.35f, 0.0f, 1.40f);
 
     // 3. Dynamic Chase Camera
     float speedRatio = std::clamp((e.speed - 20.0f) / 55.0f, 0.0f, 1.0f);
@@ -1563,15 +2275,15 @@ static void renderFrame(Engine& e) {
     float shakeY = (e.shakeTime > 0.0f) ? std::cos(e.shakeTime * 62.0f) * 0.35f * e.shakeTime : 0.0f;
 
     Vec3 camPos(e.playerX * 0.62f + shakeX, 3.25f + shakeY, 6.85f + speedRatio * 0.65f);
-    Vec3 camTarget(e.playerX * 0.82f, 1.35f, -26.0f);
+    Vec3 camTarget(e.playerX * 0.82f, 1.40f, -28.0f);
     Mat4 view = Mat4::lookAt(camPos, camTarget, Vec3(0, 1, 0));
-    Mat4 proj = Mat4::perspective(fovRad, aspect, 0.35f, 360.0f);
+    Mat4 proj = Mat4::perspective(fovRad, aspect, 0.35f, 380.0f);
     Mat4 vp = proj * view;
 
     glUseProgram(e.progScene);
     glUniformMatrix4fv(e.uViewProj, 1, GL_FALSE, vp.m);
     glUniform3f(e.uCamPos, camPos.x, camPos.y, camPos.z);
-    glUniform3f(e.uSunDir, 0.48f, 0.56f - e.sunsetFactor * 0.32f, -0.68f);
+    glUniform3f(e.uSunDir, 0.48f, 0.58f - e.sunsetFactor * 0.34f, -0.66f);
     glUniform3f(e.uSunColor, sunCol.x, sunCol.y, sunCol.z);
     glUniform3f(e.uAmbSky, ambSky.x, ambSky.y, ambSky.z);
     glUniform3f(e.uAmbGround, ambGnd.x, ambGnd.y, ambGnd.z);
@@ -1579,73 +2291,81 @@ static void renderFrame(Engine& e) {
     glUniform1f(e.uFogDensity, fogDensity);
     glUniform3f(e.uHeadlightPos, e.playerX, 0.60f, -2.15f);
     glUniform1f(e.uHeadlightStrength, headlightStrength);
+    glUniform1f(e.uWetness, e.wetness);
     glActiveTexture(GL_TEXTURE0);
     glUniform1i(e.uTex, 0);
 
-    // 4. Ground & Wet/Dry Main 4-Lane Asphalt Road
+    // 4. Crisp Ground & Main 4-Lane HD Asphalt Highway
     float roadScroll = -e.worldDist * 0.085f;
-    drawBox(e, Mat4::translate(0, -0.55f, -150.0f) * Mat4::scale(240.0f, 0.5f, 380.0f),
-            e.texConcrete, Vec3(0.32f, 0.34f, 0.33f), {0,0,0}, 24.0f, 36.0f, 0, roadScroll * 0.6f, 8.0f, 0.08f);
+    drawBox(e, Mat4::translate(0, -0.55f, -155.0f) * Mat4::scale(250.0f, 0.5f, 390.0f),
+            e.texConcrete, Vec3(0.32f, 0.34f, 0.35f), {0,0,0}, 28.0f, 40.0f, 0, roadScroll * 0.6f, 10.0f, 0.10f, 0.45f);
 
-    float wetTint = 1.0f - e.wetness * 0.28f;
-    float roadShine = 28.0f + e.wetness * 115.0f;
-    float roadFresnel = 0.22f + e.wetness * 0.74f;
-    drawBox(e, Mat4::translate(0, -0.25f, -150.0f) * Mat4::scale(16.0f, 0.5f, 360.0f),
-            e.texAsphalt, Vec3(wetTint, wetTint, wetTint + e.wetness * 0.04f), {0,0,0},
-            1.0f, 30.0f, 0.0f, roadScroll, roadShine, roadFresnel);
+    float wetTint = 1.0f - e.wetness * 0.26f;
+    float roadShine = 36.0f + e.wetness * 140.0f;
+    float roadFresnel = 0.24f + e.wetness * 0.74f;
+    float studGlow = 0.15f + e.nightFactor * 1.45f + e.rainFactor * 0.55f;
+    drawBox(e, Mat4::translate(0, -0.25f, -155.0f) * Mat4::scale(16.0f, 0.5f, 390.0f),
+            e.texAsphalt, Vec3(wetTint, wetTint, wetTint + e.wetness * 0.04f),
+            Vec3(studGlow, studGlow * 0.92f, studGlow * 0.72f),
+            1.0f, 32.0f, 0.0f, roadScroll, roadShine, roadFresnel, 0.65f);
 
+    // Sidewalks, Jersey Barriers & Metallic Guardrail Strips
     for (int side = -1; side <= 1; side += 2) {
-        drawBox(e, Mat4::translate(side * 8.55f, 0.35f, -150.0f) * Mat4::scale(0.8f, 0.85f, 360.0f),
-                e.texConcrete, Vec3(0.82f, 0.82f, 0.80f), {0,0,0}, 1.0f, 32.0f, 0, roadScroll, 12.0f, 0.12f);
-        drawBox(e, Mat4::translate(side * 11.2f, 0.02f, -150.0f) * Mat4::scale(4.6f, 0.35f, 360.0f),
-                e.texConcrete, Vec3(0.62f, 0.64f, 0.66f), {0,0,0}, 2.0f, 40.0f, 0, roadScroll, 10.0f, 0.10f);
+        drawBox(e, Mat4::translate(side * 8.55f, 0.35f, -155.0f) * Mat4::scale(0.8f, 0.85f, 390.0f),
+                e.texConcrete, Vec3(0.84f, 0.84f, 0.82f), {0,0,0}, 1.0f, 36.0f, 0, roadScroll, 14.0f, 0.14f, 0.40f);
+        drawBox(e, Mat4::translate(side * 8.12f, 0.58f, -155.0f) * Mat4::scale(0.08f, 0.18f, 390.0f),
+                e.texWhite, Vec3(0.74f, 0.78f, 0.82f), {0,0,0}, 1.0f, 1.0f, 0, 0, 96.0f, 0.72f);
+        drawBox(e, Mat4::translate(side * 11.4f, 0.02f, -155.0f) * Mat4::scale(5.0f, 0.35f, 390.0f),
+                e.texConcrete, Vec3(0.64f, 0.66f, 0.68f), {0,0,0}, 2.0f, 44.0f, 0, roadScroll, 12.0f, 0.12f, 0.35f);
     }
 
-    // 5. Continuous Elevated Flyovers & Streetlamps
+    // 5. Continuous Elevated Flyovers + Streetlamps + HD BILLBOARDS Along Every Road Segment
     {
-        const float flyX = -12.2f;
-        const float flyY = 8.6f;
-        drawBox(e, Mat4::translate(flyX, flyY + 0.52f, -150.0f) * Mat4::scale(10.2f, 0.18f, 360.0f),
-                e.texAsphalt, Vec3(wetTint, wetTint, wetTint), {0,0,0}, 0.5f, 30.0f, 0.0f, roadScroll, roadShine, roadFresnel);
-        drawBox(e, Mat4::translate(flyX, flyY, -150.0f) * Mat4::scale(11.0f, 0.95f, 360.0f),
-                e.texConcrete, Vec3(0.84f, 0.84f, 0.82f), {0,0,0}, 2.0f, 36.0f, 0, roadScroll, 14.0f, 0.14f);
-        drawBox(e, Mat4::translate(flyX - 5.2f, flyY + 1.05f, -150.0f) * Mat4::scale(0.55f, 1.15f, 360.0f),
-                e.texConcrete, Vec3(0.90f, 0.90f, 0.88f), {0,0,0}, 1.0f, 36.0f, 0, roadScroll, 14.0f, 0.12f);
-        drawBox(e, Mat4::translate(flyX + 5.2f, flyY + 1.05f, -150.0f) * Mat4::scale(0.55f, 1.15f, 360.0f),
-                e.texConcrete, Vec3(0.90f, 0.90f, 0.88f), {0,0,0}, 1.0f, 36.0f, 0, roadScroll, 14.0f, 0.12f);
+        const float flyX = -12.6f;
+        const float flyY = 8.8f;
+        drawBox(e, Mat4::translate(flyX, flyY + 0.52f, -155.0f) * Mat4::scale(10.2f, 0.18f, 390.0f),
+                e.texAsphalt, Vec3(wetTint, wetTint, wetTint), {0,0,0}, 0.5f, 32.0f, 0.0f, roadScroll, roadShine, roadFresnel, 0.4f);
+        drawBox(e, Mat4::translate(flyX, flyY, -155.0f) * Mat4::scale(11.0f, 0.95f, 390.0f),
+                e.texConcrete, Vec3(0.86f, 0.86f, 0.85f), {0,0,0}, 2.0f, 38.0f, 0, roadScroll, 16.0f, 0.16f, 0.4f);
+        drawBox(e, Mat4::translate(flyX - 5.2f, flyY + 1.05f, -155.0f) * Mat4::scale(0.55f, 1.15f, 390.0f),
+                e.texConcrete, Vec3(0.92f, 0.92f, 0.90f), {0,0,0}, 1.0f, 38.0f, 0, roadScroll, 16.0f, 0.14f, 0.35f);
+        drawBox(e, Mat4::translate(flyX + 5.2f, flyY + 1.05f, -155.0f) * Mat4::scale(0.55f, 1.15f, 390.0f),
+                e.texConcrete, Vec3(0.92f, 0.92f, 0.90f), {0,0,0}, 1.0f, 38.0f, 0, roadScroll, 16.0f, 0.14f, 0.35f);
 
-        const float flyR = 14.5f;
-        const float flyRY = 11.2f;
-        drawBox(e, Mat4::translate(flyR, flyRY, -150.0f) * Mat4::scale(9.6f, 0.95f, 360.0f),
-                e.texConcrete, Vec3(0.82f, 0.83f, 0.85f), {0,0,0}, 2.0f, 36.0f, 0, roadScroll, 14.0f, 0.14f);
-        drawBox(e, Mat4::translate(flyR - 4.5f, flyRY + 1.0f, -150.0f) * Mat4::scale(0.5f, 1.1f, 360.0f),
-                e.texConcrete, Vec3(0.88f, 0.88f, 0.90f), {0,0,0}, 1.0f, 36.0f, 0, roadScroll, 14.0f, 0.12f);
+        const float flyR = 15.2f;
+        const float flyRY = 11.6f;
+        drawBox(e, Mat4::translate(flyR, flyRY, -155.0f) * Mat4::scale(9.6f, 0.95f, 390.0f),
+                e.texConcrete, Vec3(0.84f, 0.85f, 0.87f), {0,0,0}, 2.0f, 38.0f, 0, roadScroll, 16.0f, 0.16f, 0.4f);
+        drawBox(e, Mat4::translate(flyR - 4.5f, flyRY + 1.0f, -155.0f) * Mat4::scale(0.5f, 1.1f, 390.0f),
+                e.texConcrete, Vec3(0.90f, 0.90f, 0.92f), {0,0,0}, 1.0f, 38.0f, 0, roadScroll, 16.0f, 0.14f, 0.35f);
 
-        float lampPower = 0.25f + e.nightFactor * 3.2f + e.sunsetFactor * 1.4f + e.cloudFactor * 0.85f;
-        Vec3 lampGlow = Vec3(1.0f, 0.82f, 0.45f) * lampPower;
+        float lampPower = 0.25f + e.nightFactor * 3.4f + e.sunsetFactor * 1.4f + e.cloudFactor * 0.85f;
+        Vec3 lampGlow = Vec3(1.0f, 0.84f, 0.48f) * lampPower;
 
         const float pillarSpacing = 26.0f;
         int baseIdx = (int)std::floor(e.worldDist / pillarSpacing);
         float fracOffset = std::fmod(e.worldDist, pillarSpacing);
 
-        for (int i = -1; i < 14; ++i) {
+        for (int i = -1; i < 15; ++i) {
             float z = fracOffset - i * pillarSpacing;
             int segId = baseIdx + i;
 
+            // Left & Right Flyover T-Pillars
             drawBox(e, Mat4::translate(flyX, flyY * 0.5f, z) * Mat4::scale(2.1f, flyY, 2.2f),
-                    e.texConcrete, Vec3(0.76f, 0.76f, 0.74f), {0,0,0}, 1.0f, 2.0f, 0, 0, 12.0f, 0.12f);
+                    e.texConcrete, Vec3(0.78f, 0.78f, 0.76f), {0,0,0}, 1.0f, 2.0f, 0, 0, 14.0f, 0.14f, 0.4f);
             drawBox(e, Mat4::translate(flyX, flyY - 0.85f, z) * Mat4::scale(8.8f, 1.15f, 2.4f),
-                    e.texConcrete, Vec3(0.82f, 0.82f, 0.80f), {0,0,0}, 2.0f, 1.0f, 0, 0, 12.0f, 0.12f);
+                    e.texConcrete, Vec3(0.84f, 0.84f, 0.82f), {0,0,0}, 2.0f, 1.0f, 0, 0, 14.0f, 0.14f, 0.4f);
 
             drawBox(e, Mat4::translate(flyR, flyRY * 0.5f, z) * Mat4::scale(2.0f, flyRY, 2.1f),
-                    e.texConcrete, Vec3(0.75f, 0.76f, 0.78f), {0,0,0}, 1.0f, 2.5f, 0, 0, 12.0f, 0.12f);
+                    e.texConcrete, Vec3(0.77f, 0.78f, 0.80f), {0,0,0}, 1.0f, 2.5f, 0, 0, 14.0f, 0.14f, 0.4f);
             drawBox(e, Mat4::translate(flyR, flyRY - 0.85f, z) * Mat4::scale(7.8f, 1.1f, 2.2f),
-                    e.texConcrete, Vec3(0.80f, 0.81f, 0.83f), {0,0,0}, 2.0f, 1.0f, 0, 0, 12.0f, 0.12f);
+                    e.texConcrete, Vec3(0.82f, 0.83f, 0.85f), {0,0,0}, 2.0f, 1.0f, 0, 0, 14.0f, 0.14f, 0.4f);
 
+            // Right Highway Streetlamp
             drawBox(e, Mat4::translate(8.8f, 3.6f, z) * Mat4::scale(0.18f, 7.2f, 0.18f),
-                    e.texWhite, Vec3(0.45f, 0.48f, 0.52f), {0,0,0}, 1,1,0,0, 48.0f, 0.5f);
+                    e.texWhite, Vec3(0.45f, 0.48f, 0.54f), {0,0,0}, 1,1,0,0, 64.0f, 0.55f);
             drawBox(e, Mat4::translate(7.9f, 7.1f, z) * Mat4::scale(2.0f, 0.14f, 0.16f),
-                    e.texWhite, Vec3(0.45f, 0.48f, 0.52f), {0,0,0}, 1,1,0,0, 48.0f, 0.5f);
+                    e.texWhite, Vec3(0.45f, 0.48f, 0.54f), {0,0,0}, 1,1,0,0, 64.0f, 0.55f);
             drawBox(e, Mat4::translate(7.1f, 6.95f, z) * Mat4::scale(0.78f, 0.14f, 0.28f),
                     e.texWhite, Vec3(1.0f, 0.94f, 0.78f), lampGlow, 1,1,0,0, 16.0f, 0.2f);
 
@@ -1654,14 +2374,39 @@ static void renderFrame(Engine& e) {
                         e.texWhite, Vec3(1.0f, 0.92f, 0.76f), lampGlow * 0.9f, 1,1,0,0, 16.0f, 0.2f);
             }
 
-            if ((segId % 6) == 0) {
-                drawBox(e, Mat4::translate(0.0f, 10.2f, z) * Mat4::scale(58.0f, 1.4f, 8.2f),
-                        e.texConcrete, Vec3(0.84f, 0.84f, 0.86f), {0,0,0}, 8.0f, 1.0f, 0, 0, 14.0f, 0.15f);
-                drawBox(e, Mat4::translate(0.0f, 11.4f, z + 3.9f) * Mat4::scale(58.0f, 1.1f, 0.5f),
-                        e.texConcrete, Vec3(0.90f, 0.90f, 0.92f), {0,0,0}, 8.0f, 1.0f, 0, 0, 14.0f, 0.15f);
-                drawBox(e, Mat4::translate(0.0f, 10.4f, z + 4.2f) * Mat4::scale(10.5f, 1.85f, 0.18f),
-                        e.texWhite, Vec3(0.08f, 0.48f, 0.22f),
-                        Vec3(0.05f, 0.32f, 0.14f) * (0.3f + e.nightFactor * 1.4f), 1,1,0,0, 32.0f, 0.35f);
+            // ---- HD BILLBOARDS ("Papan Iklan HD di Setiap Jalanan") ----
+            int adIdx = (int)(hash32((uint32_t)(segId * 37 + 19)) % 4u);
+            if ((segId % 2) == 0) {
+                // Right-side giant monopole LED billboard angled smoothly toward the driver
+                Mat4 bbR = Mat4::translate(12.2f, 5.45f, z - 12.0f) * Mat4::rotateY(-0.24f);
+                drawHighwayBillboard(e, bbR, 6.6f, 3.3f, e.texBillboard[adIdx], 3.8f);
+            } else {
+                // Left-side elevated flyover-mounted wide HD LED billboard angled toward driver
+                Mat4 bbL = Mat4::translate(-10.8f, 12.0f, z - 12.0f) * Mat4::rotateY(0.22f);
+                drawHighwayBillboard(e, bbL, 6.8f, 3.4f, e.texBillboard[adIdx], 0.0f);
+                // Plus lower roadside vertical/wide totem LED billboard on right sidewalk
+                int adIdx2 = (adIdx + 2) % 4;
+                Mat4 bbSmall = Mat4::translate(11.4f, 3.55f, z - 12.0f) * Mat4::rotateY(-0.20f);
+                drawHighwayBillboard(e, bbSmall, 4.4f, 2.2f, e.texBillboard[adIdx2], 2.45f);
+            }
+
+            // Overhead Cross-Flyover Bridge with Crisp HD Toll Road Sign + Panoramic Billboard
+            if ((segId % 5) == 0) {
+                drawBox(e, Mat4::translate(0.0f, 10.2f, z) * Mat4::scale(60.0f, 1.45f, 8.2f),
+                        e.texConcrete, Vec3(0.86f, 0.86f, 0.88f), {0,0,0}, 8.0f, 1.0f, 0, 0, 16.0f, 0.16f, 0.35f);
+                drawBox(e, Mat4::translate(0.0f, 11.4f, z + 3.9f) * Mat4::scale(60.0f, 1.1f, 0.5f),
+                        e.texConcrete, Vec3(0.92f, 0.92f, 0.94f), {0,0,0}, 8.0f, 1.0f, 0, 0, 16.0f, 0.16f, 0.35f);
+
+                // Crisp HD Indonesian Toll Highway Gantry Sign ("PUSAT KOTA | TOL BANDARA")
+                float signGlow = 0.20f + e.nightFactor * 0.72f + e.cloudFactor * 0.25f;
+                drawBox(e, Mat4::translate(0.0f, 9.85f, z + 4.22f) * Mat4::scale(12.2f, 3.05f, 0.14f),
+                        e.texRoadSign, Vec3(1.0f, 1.0f, 1.0f), Vec3(signGlow, signGlow, signGlow),
+                        1.0f, 1.0f, 0.0f, 0.0f, 64.0f, 0.25f, 0.0f, 0.45f + e.nightFactor * 0.30f);
+
+                // Giant Panoramic HD LED Billboard mounted prominently above the overhead bridge
+                int bridgeAd = (int)(hash32((uint32_t)(segId * 91 + 7)) % 4u);
+                Mat4 bbTop = Mat4::translate(0.0f, 14.35f, z + 4.10f);
+                drawHighwayBillboard(e, bbTop, 11.6f, 5.2f, e.texBillboard[bridgeAd], 0.0f);
             }
         }
 
@@ -1672,10 +2417,10 @@ static void renderFrame(Engine& e) {
         }
     }
 
-    // 6. High-Rise Skyscrapers
+    // 6. ULTRA-HD MULTI-STYLE SKYSCRAPERS
     {
-        float winGlowStr = 0.08f + e.nightFactor * 1.35f + e.sunsetFactor * 0.55f + e.cloudFactor * 0.28f;
-        Vec3 winEmissive = Vec3(1.0f, 0.88f, 0.64f) * winGlowStr;
+        float winGlowStr = 0.10f + e.nightFactor * 1.45f + e.sunsetFactor * 0.58f + e.cloudFactor * 0.28f;
+        Vec3 winEmissive = Vec3(1.0f, 0.90f, 0.68f) * winGlowStr;
 
         const float bSpacing = 22.0f;
         int baseB = (int)std::floor(e.worldDist / bSpacing);
@@ -1687,79 +2432,111 @@ static void renderFrame(Engine& e) {
 
             for (int side = -1; side <= 1; side += 2) {
                 uint32_t seed = (uint32_t)(id * 131 + (side > 0 ? 7919 : 3571));
-                float bw = 11.0f + hashFloat(seed + 1) * 9.0f;
-                float bd = 12.0f + hashFloat(seed + 2) * 8.0f;
-                float bh = 22.0f + hashFloat(seed + 3) * 52.0f;
+                int style = (int)(hash32(seed + 19) % 3u);
+                float bw = 11.5f + hashFloat(seed + 1) * 9.5f;
+                float bd = 12.5f + hashFloat(seed + 2) * 8.5f;
+                float bh = 24.0f + hashFloat(seed + 3) * 56.0f;
 
                 float bx = (side < 0)
-                    ? (-21.0f - bw * 0.5f - hashFloat(seed + 4) * 5.0f)
-                    : ( 22.5f + bw * 0.5f + hashFloat(seed + 4) * 5.0f);
+                    ? (-22.0f - bw * 0.5f - hashFloat(seed + 4) * 5.0f)
+                    : ( 23.5f + bw * 0.5f + hashFloat(seed + 4) * 5.0f);
 
-                float tintR = 0.72f + hashFloat(seed + 5) * 0.28f;
-                float tintG = 0.78f + hashFloat(seed + 6) * 0.22f;
-                float tintB = 0.85f + hashFloat(seed + 7) * 0.15f;
+                float tintR = 0.78f + hashFloat(seed + 5) * 0.22f;
+                float tintG = 0.82f + hashFloat(seed + 6) * 0.18f;
+                float tintB = 0.88f + hashFloat(seed + 7) * 0.12f;
 
+                // Main Skyscraper Body (1024x1024 crisp facade + glass Fresnel)
                 drawBox(e, Mat4::translate(bx, bh * 0.5f, z) * Mat4::scale(bw, bh, bd),
-                        e.texBuilding, Vec3(tintR, tintG, tintB), winEmissive,
-                        bw / 8.0f, bh / 14.0f, 0, 0, 96.0f, 0.72f);
+                        e.texBuilding[style], Vec3(tintR, tintG, tintB), winEmissive,
+                        bw / 9.0f, bh / 15.0f, 0, 0, 128.0f, 0.78f);
 
-                drawBox(e, Mat4::translate(bx, bh + 1.8f, z) * Mat4::scale(bw * 0.65f, 3.6f, bd * 0.65f),
-                        e.texConcrete, Vec3(0.68f, 0.70f, 0.74f), {0,0,0}, 1,1,0,0, 24.0f, 0.25f);
+                // Stepped architectural crown + penthouse + glowing skyline trim
+                drawBox(e, Mat4::translate(bx, bh + 1.9f, z) * Mat4::scale(bw * 0.70f, 3.8f, bd * 0.70f),
+                        e.texConcrete, Vec3(0.72f, 0.74f, 0.78f), {0,0,0}, 1,1,0,0, 32.0f, 0.30f, 0.3f);
+                if (e.nightFactor > 0.25f) {
+                    // Architectural LED roof crown strip
+                    Vec3 crownCol = (style == 2) ? Vec3(0.25f, 0.85f, 1.0f) : Vec3(1.0f, 0.86f, 0.52f);
+                    drawBox(e, Mat4::translate(bx, bh + 0.15f, z) * Mat4::scale(bw + 0.18f, 0.32f, bd + 0.18f),
+                            e.texWhite, crownCol, crownCol * (1.8f * e.nightFactor), 1,1,0,0, 32.0f, 0.2f);
+                }
                 if (e.nightFactor > 0.35f && (id % 2 == 0)) {
-                    float blink = (std::sin(e.elapsed * 3.5f + id) > 0.0f) ? 2.5f : 0.4f;
-                    drawBox(e, Mat4::translate(bx, bh + 4.1f, z) * Mat4::scale(0.8f, 0.8f, 0.8f),
-                            e.texWhite, Vec3(1.0f, 0.1f, 0.1f), Vec3(1.5f, 0.08f, 0.08f) * blink * e.nightFactor,
+                    float blink = (std::sin(e.elapsed * 3.5f + id) > 0.0f) ? 2.8f : 0.35f;
+                    drawBox(e, Mat4::translate(bx, bh + 4.3f, z) * Mat4::scale(0.85f, 0.85f, 0.85f),
+                            e.texWhite, Vec3(1.0f, 0.1f, 0.1f), Vec3(1.6f, 0.08f, 0.08f) * blink * e.nightFactor,
                             1,1,0,0, 16.0f, 0.1f);
                 }
 
-                float bh2 = 38.0f + hashFloat(seed + 11) * 68.0f;
-                float bx2 = bx + side * (bw + 10.0f);
-                drawBox(e, Mat4::translate(bx2, bh2 * 0.5f, z - 8.0f) * Mat4::scale(16.0f, bh2, 16.0f),
-                        e.texBuilding, Vec3(tintR * 0.88f, tintG * 0.90f, tintB), winEmissive * 0.85f,
-                        2.0f, bh2 / 16.0f, 0, 0, 64.0f, 0.55f);
+                // Second dense metropolitan skyline row behind
+                int style2 = (style + 1) % 3;
+                float bh2 = 42.0f + hashFloat(seed + 11) * 72.0f;
+                float bx2 = bx + side * (bw + 11.0f);
+                drawBox(e, Mat4::translate(bx2, bh2 * 0.5f, z - 8.0f) * Mat4::scale(16.5f, bh2, 16.5f),
+                        e.texBuilding[style2], Vec3(tintR * 0.90f, tintG * 0.92f, tintB), winEmissive * 0.88f,
+                        2.0f, bh2 / 16.0f, 0, 0, 96.0f, 0.62f);
             }
         }
     }
 
-    // 7. Traffic Vehicles
+    // 7. Ground Contact Shadows under All Vehicles
+    renderVehicleShadows(e, vp);
+
+    // 8. Traffic Vehicles
+    glUseProgram(e.progScene);
     for (const auto& c : e.traffic) {
         if (c.z < -310.0f || c.z > 25.0f) continue;
         Mat4 m = Mat4::translate(c.x, 0.0f, c.z);
         drawDetailedVehicle(e, m, c.color, c.type, false, c.honkReact > 0.2f);
     }
 
-    // 8. Player Sports Car
+    // 9. Player Sports GT Car
     {
         Mat4 playerM = Mat4::translate(e.playerX, 0.0f, 0.0f)
                      * Mat4::rotateZ(e.playerRoll)
                      * Mat4::rotateY(-e.playerVX * 0.015f);
-        drawDetailedVehicle(e, playerM, Vec3(0.88f, 0.11f, 0.14f), 0, true, e.btnBrake);
+        drawDetailedVehicle(e, playerM, Vec3(0.90f, 0.10f, 0.13f), 0, true, e.btnBrake);
 
         if (e.btnGas && e.nitro > 0.05f && !e.gameOver) {
-            float flameLen = 0.6f + 0.35f * std::sin(e.worldDist * 4.5f);
-            drawBox(e, playerM * Mat4::translate(-0.42f, 0.32f, 2.28f + flameLen * 0.4f)
+            float flameLen = 0.65f + 0.35f * std::sin(e.worldDist * 4.5f);
+            drawBox(e, playerM * Mat4::translate(-0.42f, 0.32f, 2.30f + flameLen * 0.4f)
                                * Mat4::scale(0.18f, 0.16f, flameLen),
-                    e.texWhite, Vec3(0.25f, 0.72f, 1.0f), Vec3(0.6f, 1.8f, 3.0f), 1,1,0,0, 16.0f, 0.1f);
-            drawBox(e, playerM * Mat4::translate( 0.42f, 0.32f, 2.28f + flameLen * 0.4f)
+                    e.texWhite, Vec3(0.25f, 0.72f, 1.0f), Vec3(0.6f, 2.0f, 3.2f), 1,1,0,0, 16.0f, 0.1f);
+            drawBox(e, playerM * Mat4::translate( 0.42f, 0.32f, 2.30f + flameLen * 0.4f)
                                * Mat4::scale(0.18f, 0.16f, flameLen),
-                    e.texWhite, Vec3(0.25f, 0.72f, 1.0f), Vec3(0.6f, 1.8f, 3.0f), 1,1,0,0, 16.0f, 0.1f);
+                    e.texWhite, Vec3(0.25f, 0.72f, 1.0f), Vec3(0.6f, 2.0f, 3.2f), 1,1,0,0, 16.0f, 0.1f);
         }
     }
 
-    // 9. 3D Rain Streaks
+    // 10. 3D Rain Streaks
     renderRain(e, vp);
 
-    // 10. Clean HUD & Touch Controls
+    // 11. Clean HUD & Touch Controls
     renderHud(e);
 
     eglSwapBuffers(e.display, e.surface);
 }
 
-// ===================== EGL & ANDROID LIFECYCLE =====================
+// ===================== EGL (4x MSAA + GLES 3.0) & ANDROID LIFECYCLE =====================
 static int initDisplay(Engine& e) {
     e.display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     eglInitialize(e.display, nullptr, nullptr);
 
+    // Try 4x MSAA -> 2x MSAA -> Standard 24-bit Depth -> 16-bit Depth for crisp edges on all devices
+    const EGLint attribsMSAA4[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_BLUE_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_RED_SIZE, 8,
+        EGL_DEPTH_SIZE, 24,
+        EGL_SAMPLE_BUFFERS, 1, EGL_SAMPLES, 4,
+        EGL_NONE
+    };
+    const EGLint attribsMSAA2[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_BLUE_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_RED_SIZE, 8,
+        EGL_DEPTH_SIZE, 24,
+        EGL_SAMPLE_BUFFERS, 1, EGL_SAMPLES, 2,
+        EGL_NONE
+    };
     const EGLint attribs24[] = {
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
@@ -1775,8 +2552,11 @@ static int initDisplay(Engine& e) {
 
     EGLConfig config = nullptr;
     EGLint numConfigs = 0;
-    eglChooseConfig(e.display, attribs24, &config, 1, &numConfigs);
-    if (numConfigs == 0) eglChooseConfig(e.display, attribs16, &config, 1, &numConfigs);
+    const EGLint* candidates[] = {attribsMSAA4, attribsMSAA2, attribs24, attribs16};
+    for (const EGLint* attr : candidates) {
+        eglChooseConfig(e.display, attr, &config, 1, &numConfigs);
+        if (numConfigs > 0) break;
+    }
     if (numConfigs == 0) {
         LOGE("Failed to choose EGLConfig for GLES3");
         return -1;
@@ -1794,15 +2574,24 @@ static int initDisplay(Engine& e) {
     eglQuerySurface(e.display, e.surface, EGL_WIDTH, &e.width);
     eglQuerySurface(e.display, e.surface, EGL_HEIGHT, &e.height);
 
+    // Query Anisotropic Filtering support for razor-sharp angled textures
+    e.maxAnisotropy = 1.0f;
+    const char* exts = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    if (exts && std::strstr(exts, "GL_EXT_texture_filter_anisotropic") != nullptr) {
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &e.maxAnisotropy);
+        LOGI("Anisotropic filtering enabled: %.1fx", e.maxAnisotropy);
+    }
+
     glClearColor(0.05f, 0.07f, 0.12f, 1.0f);
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
 
-    e.progScene = linkProgram(kSceneVS, kSceneFS);
-    e.progSky   = linkProgram(kSkyVS, kSkyFS);
-    e.progRain  = linkProgram(kRainVS, kRainFS);
-    e.progHud   = linkProgram(kHudVS, kHudFS);
+    e.progScene  = linkProgram(kSceneVS, kSceneFS);
+    e.progShadow = linkProgram(kShadowVS, kShadowFS);
+    e.progSky    = linkProgram(kSkyVS, kSkyFS);
+    e.progRain   = linkProgram(kRainVS, kRainFS);
+    e.progHud    = linkProgram(kHudVS, kHudFS);
 
     e.uViewProj          = glGetUniformLocation(e.progScene, "uViewProj");
     e.uModel             = glGetUniformLocation(e.progScene, "uModel");
@@ -1821,6 +2610,11 @@ static int initDisplay(Engine& e) {
     e.uMatProps          = glGetUniformLocation(e.progScene, "uMatProps");
     e.uHeadlightPos      = glGetUniformLocation(e.progScene, "uHeadlightPos");
     e.uHeadlightStrength = glGetUniformLocation(e.progScene, "uHeadlightStrength");
+    e.uWetness           = glGetUniformLocation(e.progScene, "uWetness");
+
+    e.uShadViewProj = glGetUniformLocation(e.progShadow, "uViewProj");
+    e.uShadModel    = glGetUniformLocation(e.progShadow, "uModel");
+    e.uShadAlpha    = glGetUniformLocation(e.progShadow, "uAlpha");
 
     e.uSkyAspect    = glGetUniformLocation(e.progSky, "uAspect");
     e.uSkyNight     = glGetUniformLocation(e.progSky, "uNightFactor");
@@ -1856,10 +2650,12 @@ static void termDisplay(Engine& e) {
     e.display = EGL_NO_DISPLAY;
     e.context = EGL_NO_CONTEXT;
     e.surface = EGL_NO_SURFACE;
-    e.progScene = e.progSky = e.progRain = e.progHud = 0;
+    e.progScene = e.progShadow = e.progSky = e.progRain = e.progHud = 0;
     e.vaoBox = e.vboBox = e.vaoWheel = e.vboWheel = 0;
     e.vaoQuad = e.vboQuad = e.vaoSky = e.vboSky = e.vaoRain = e.vboRain = 0;
-    e.texWhite = e.texAsphalt = e.texBuilding = e.texConcrete = 0;
+    e.texWhite = e.texAsphalt = e.texConcrete = e.texRoadSign = 0;
+    for (int i = 0; i < 3; ++i) e.texBuilding[i] = 0;
+    for (int i = 0; i < 4; ++i) e.texBillboard[i] = 0;
     e.glReady = false;
     e.animating = false;
 }

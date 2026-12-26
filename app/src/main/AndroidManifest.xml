@@ -3,7 +3,7 @@
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
 
     <application
-        android:label="Vir Nyalip 3D"
+        android:label="Vir Nyalip 3D Ultra"
         android:hasCode="false"
         android:hardwareAccelerated="true">
         <activity
